@@ -76,6 +76,13 @@ const DEFAULT_HUD: LocalHudSnapshot = {
   skateSpeed: 0,
   trickLabel: null,
   jumpBoost: false,
+  isRiding: false,
+  rideName: null,
+  ridePhase: null,
+  rideSeatsOpen: 0,
+  rideCountdown: 0,
+  rideThirdPerson: false,
+  rideCanExit: false,
 };
 
 export default function App() {
@@ -177,6 +184,9 @@ export default function App() {
       onCityInteractEmit: (payload) => {
         socketRef.current?.emit('city:interact', payload);
       },
+      onRidesInteractEmit: (payload) => {
+        socketRef.current?.emit('rides:interact', payload);
+      },
       onOpenShop: () => {
         setShopOpen(true);
       },
@@ -238,7 +248,8 @@ export default function App() {
           state.serverTime,
           state.doors,
           state.park,
-          state.city
+          state.city,
+          state.rides
         );
       } else {
         setShopOpen(false);
@@ -253,6 +264,10 @@ export default function App() {
 
     socket.on('city:sfx', (data) => {
       engineRef.current?.handleCitySfx(data);
+    });
+
+    socket.on('rides:sfx', (data) => {
+      engineRef.current?.handleRidesSfx(data);
     });
 
     socket.on('projectile:spawn', (data) => {
@@ -563,6 +578,8 @@ export default function App() {
           onSwitchWeapon={(w) => engineRef.current?.switchWeapon(w)}
           onLeaveMatch={handleLeave}
           onRequestAim={() => engineRef.current?.requestPointerLock()}
+          onToggleRideCamera={() => engineRef.current?.toggleRideCamera()}
+          onLaunchRide={() => engineRef.current?.launchCurrentRide()}
         />
       )}
 
@@ -589,6 +606,9 @@ export default function App() {
         holdingBall={hud.holdingBall}
         ridingSkateboard={hud.ridingSkateboard}
         holdingItem={Boolean(hud.heldItemId)}
+        isRiding={hud.isRiding}
+        ridePhase={hud.ridePhase}
+        rideThirdPerson={hud.rideThirdPerson}
         currentWeapon={hud.weapon}
         onJoystick={(x, y) => engineRef.current?.setJoystick(x, y)}
         onLookDelta={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
@@ -596,6 +616,8 @@ export default function App() {
         onShootBall={() => engineRef.current?.shootBasketball(13.5)}
         onSkateTrick={() => engineRef.current?.triggerSkateTrick()}
         onUseHeldItem={() => engineRef.current?.useHeldItem()}
+        onToggleRideCamera={() => engineRef.current?.toggleRideCamera()}
+        onLaunchRide={() => engineRef.current?.launchCurrentRide()}
         onJump={() => engineRef.current?.triggerJump()}
         onReload={() => engineRef.current?.triggerReload()}
         onCycleWeapon={() => engineRef.current?.cycleWeapon()}

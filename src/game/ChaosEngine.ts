@@ -41,12 +41,23 @@ import {
   findGrindRailSnap,
   getShopItemCatalog,
   stepCityFeaturesSimulation,
+  COASTER_SEAT_COUNT,
+  COASTER_STATION,
+  RidesStateSnapshot,
+  TOWER_POS,
+  TOWER_SEAT_COUNT,
+  createInitialRidesState,
+  evaluateCoasterTrack,
+  getCoasterSeatTransform,
+  getTowerSeatTransform,
+  stepRidesSimulation,
 } from '../shared/gameConfig';
 import { buildBuildingsAndDoors, DoorVisual } from '../world/buildings';
 import { CityFeatures3DHandle, buildCityFeatures3D } from '../world/cityFeatures3D';
 import { buildWorldLighting } from '../world/lighting';
 import { ParkVisualRefs, buildInteractivePark } from '../world/parkInteractive';
 import { AnimatedWorldProps, buildPropsAndLandmarks } from '../world/props';
+import { Rides3DHandle, buildRides3D } from '../world/rides3D';
 import { buildRoadNetwork } from '../world/roads';
 import { buildTerrain } from '../world/terrain';
 import { buildVegetation } from '../world/vegetation';
@@ -99,6 +110,13 @@ export interface LocalHudSnapshot {
   skateSpeed: number;
   trickLabel: string | null;
   jumpBoost: boolean;
+  isRiding: boolean;
+  rideName: string | null;
+  ridePhase: string | null;
+  rideSeatsOpen: number;
+  rideCountdown: number;
+  rideThirdPerson: boolean;
+  rideCanExit: boolean;
 }
 
 export interface ChaosEngineCallbacks {
@@ -120,6 +138,7 @@ export interface ChaosEngineCallbacks {
   onDoorToggleEmit?: (doorId: string) => void;
   onParkInteractEmit?: (payload: Record<string, unknown>) => void;
   onCityInteractEmit?: (payload: Record<string, unknown>) => void;
+  onRidesInteractEmit?: (payload: Record<string, unknown>) => void;
   onOpenShop?: () => void;
   onOpenArcade?: (gameId: ArcadeGameId) => void;
   onHudUpdate: (hud: LocalHudSnapshot) => void;
@@ -181,6 +200,8 @@ const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _qSeat = new THREE.Quaternion();
+const _qLook = new THREE.Quaternion();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -298,6 +319,20 @@ export class ChaosEngine {
   private wasGroundedPrev = true;
   private prevSkateSurfaceY = 0;
 
+  // Extreme Amusement Park Rides (Mega Roller Coaster & Free Fall Tower)
+  private ridesVisuals!: Rides3DHandle;
+  private ridesState: RidesStateSnapshot = createInitialRidesState();
+  private localRideSeat: { ride: 'coaster' | 'tower'; seatIndex: number } | null = null;
+  private rideThirdPerson = false;
+  private rideLookOffsetYaw = 0;
+  private rideLookOffsetPitch = 0;
+  private coasterSInterp = 0;
+  private towerHeightInterp = TOWER_POS.minHeight;
+  private localThirdPersonAvatar: PlayerVisualRefs | null = null;
+  private lastLiftClickAt = 0;
+  private lastWindSfxAt = 0;
+  private lastScreamSfxAt = 0;
+
   private projectilePool: PooledProjectile[] = [];
   private particlePool: Particle[] = [];
   private stuckWallPlungers: THREE.Group[] = [];
@@ -372,6 +407,11 @@ export class ChaosEngine {
     this.worldProps = buildPropsAndLandmarks(this.scene, maxAniso, this.shadowTex);
     this.parkVisuals = buildInteractivePark(this.scene, maxAniso);
     this.cityVisuals = buildCityFeatures3D(this.scene, maxAniso);
+    this.ridesVisuals = buildRides3D(this.scene, maxAniso);
+    this.camera.add(this.ridesVisuals.windGroup);
+    this.localThirdPersonAvatar = createPlayerModel('You', '#FACC15', this.shadowTex);
+    this.localThirdPersonAvatar.root.visible = false;
+    this.scene.add(this.localThirdPersonAvatar.root);
   }
 
   private buildViewModels() {
@@ -572,6 +612,11 @@ export class ChaosEngine {
     this.localSkateboardId = null;
     this.skateForwardVel = 0;
     this.grindingRailId = null;
+    this.localRideSeat = null;
+    this.rideThirdPerson = false;
+    this.rideLookOffsetYaw = 0;
+    this.rideLookOffsetPitch = 0;
+    if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
     if (this.parkState.ball.holderId === this.localPlayerId) {
       this.parkState.ball.holderId = null;
     }
@@ -592,7 +637,10 @@ export class ChaosEngine {
     this.localSeatId = null;
     this.slidingActive = false;
     this.localSkateboardId = null;
+    this.localRideSeat = null;
+    this.rideThirdPerson = false;
     this.overlayOpen = false;
+    if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
     this.clearPracticeDummies();
     this.clearRemotePlayers();
     this.weaponMount.visible = false;
@@ -610,9 +658,14 @@ export class ChaosEngine {
     this.clearPracticeDummies();
     this.parkState = createInitialParkState();
     this.cityState = createInitialCityFeaturesState();
+    this.ridesState = createInitialRidesState();
+    this.coasterSInterp = 0;
+    this.towerHeightInterp = TOWER_POS.minHeight;
     this.localCoins = 100;
     this.localSeatId = null;
     this.localSkateboardId = null;
+    this.localRideSeat = null;
+    this.rideThirdPerson = false;
     this.slidingActive = false;
     this.overlayOpen = false;
     for (const d of this.doors) {
@@ -633,9 +686,14 @@ export class ChaosEngine {
     this.weaponMount.visible = true;
     this.parkState = createInitialParkState();
     this.cityState = createInitialCityFeaturesState();
+    this.ridesState = createInitialRidesState();
+    this.coasterSInterp = 0;
+    this.towerHeightInterp = TOWER_POS.minHeight;
     this.localCoins = 100;
     this.localSeatId = null;
     this.localSkateboardId = null;
+    this.localRideSeat = null;
+    this.rideThirdPerson = false;
     this.slidingActive = false;
     this.overlayOpen = false;
     this.applyServerRespawn(0, 0.3, 22, 0);
@@ -702,7 +760,8 @@ export class ChaosEngine {
     serverTime: number,
     doorsState?: Record<string, boolean>,
     parkState?: ParkStateSnapshot,
-    cityState?: CityFeaturesStateSnapshot
+    cityState?: CityFeaturesStateSnapshot,
+    ridesState?: RidesStateSnapshot
   ) {
     this.mode = 'multiplayer';
     this.matchPhase = phase;
@@ -770,6 +829,38 @@ export class ChaosEngine {
       };
       const mounted = this.cityState.skateboards.find((b) => b.riderId === localId);
       this.localSkateboardId = mounted ? mounted.id : null;
+    }
+
+    if (ridesState) {
+      this.ridesState = {
+        coaster: {
+          ...ridesState.coaster,
+          seats: { ...ridesState.coaster.seats },
+        },
+        tower: {
+          ...ridesState.tower,
+          seats: { ...ridesState.tower.seats },
+        },
+      };
+      let foundRide: { ride: 'coaster' | 'tower'; seatIndex: number } | null = null;
+      for (const [sid, pid] of Object.entries(this.ridesState.coaster.seats)) {
+        if (pid === localId) {
+          foundRide = { ride: 'coaster', seatIndex: Number(sid.split('-')[1]) || 0 };
+          break;
+        }
+      }
+      if (!foundRide) {
+        for (const [sid, pid] of Object.entries(this.ridesState.tower.seats)) {
+          if (pid === localId) {
+            foundRide = { ride: 'tower', seatIndex: Number(sid.split('-')[1]) || 0 };
+            break;
+          }
+        }
+      }
+      if (!foundRide && this.localRideSeat) {
+        this.rideThirdPerson = false;
+      }
+      this.localRideSeat = foundRide;
     }
 
     const activeIds = new Set<string>();
@@ -894,6 +985,11 @@ export class ChaosEngine {
 
   public addLookDelta(dx: number, dy: number) {
     const scale = 0.0042 * this.sensitivity;
+    if (this.localRideSeat) {
+      this.rideLookOffsetYaw = THREE.MathUtils.clamp(this.rideLookOffsetYaw - dx * scale, -1.35, 1.35);
+      this.rideLookOffsetPitch = THREE.MathUtils.clamp(this.rideLookOffsetPitch - dy * scale, -0.95, 0.95);
+      return;
+    }
     this.yaw -= dx * scale;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * scale, -1.42, 1.42);
   }
@@ -1186,6 +1282,78 @@ export class ChaosEngine {
     }
   }
 
+  public toggleRideCamera() {
+    if (!this.localRideSeat) return;
+    this.rideThirdPerson = !this.rideThirdPerson;
+    this.showTrickBanner(this.rideThirdPerson ? '3rd Person View' : '1st Person View');
+  }
+
+  public launchCurrentRide() {
+    if (!this.localRideSeat) return;
+    if (this.localRideSeat.ride === 'coaster' && this.ridesState.coaster.phase === 'boarding') {
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'coaster_launch' });
+      } else {
+        this.ridesState.coaster.phase = 'running';
+        this.ridesState.coaster.boardingRemaining = 0;
+        this.ridesState.coaster.speed = 6.5;
+        this.handleRidesSfx({ kind: 'coaster_launch' });
+      }
+    } else if (this.localRideSeat.ride === 'tower' && this.ridesState.tower.phase === 'boarding') {
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'tower_launch' });
+      } else {
+        this.ridesState.tower.phase = 'locking';
+        this.ridesState.tower.phaseTimer = 0.95;
+        this.handleRidesSfx({ kind: 'tower_lock' });
+      }
+    }
+  }
+
+  public handleRidesSfx(data: { kind: string; ride?: string; playerId?: string }) {
+    if (data.kind === 'latch') {
+      sound.playRideLatch();
+    } else if (data.kind === 'coaster_launch') {
+      sound.playRideLatch();
+      if (this.localRideSeat?.ride === 'coaster') {
+        this.showTrickBanner('MEGA COASTER DEPARTING!');
+      }
+    } else if (data.kind === 'coaster_brake') {
+      sound.playRideBrake();
+    } else if (data.kind === 'coaster_finish') {
+      sound.playRideLatch();
+      if (this.localRideSeat?.ride === 'coaster') {
+        this.showTrickBanner('WOOO! Coaster Complete!');
+      }
+    } else if (data.kind === 'tower_lock') {
+      sound.playRideLatch();
+      if (this.localRideSeat?.ride === 'tower') {
+        this.showTrickBanner('Restraints Locked!');
+      }
+    } else if (data.kind === 'tower_ascend') {
+      sound.playCoasterLiftClick();
+    } else if (data.kind === 'tower_top') {
+      sound.playTowerAlarm();
+      if (this.localRideSeat?.ride === 'tower') {
+        this.showTrickBanner('LOOK DOWN... 28M!');
+      }
+    } else if (data.kind === 'tower_drop') {
+      sound.playRideWindBurst(1.0);
+      sound.playFunnyScream(1.08);
+      if (this.localRideSeat?.ride === 'tower') {
+        this.cameraShake = Math.max(this.cameraShake, 0.25);
+        this.showTrickBanner('AAAAAH!! FREE FALL!');
+      }
+    } else if (data.kind === 'tower_brake') {
+      sound.playRideBrake();
+    } else if (data.kind === 'tower_finish') {
+      sound.playRideLatch();
+      if (this.localRideSeat?.ride === 'tower') {
+        this.showTrickBanner('Survived Chaos Drop!');
+      }
+    }
+  }
+
   private getNearestDoor(): DoorVisual | null {
     let best: DoorVisual | null = null;
     let bestDist = 4.0;
@@ -1226,6 +1394,52 @@ export class ChaosEngine {
   } | null {
     if (this.slidingActive || this.overlayOpen) return null;
 
+    if (this.localRideSeat) {
+      if (this.localRideSeat.ride === 'coaster') {
+        const ph = this.ridesState.coaster.phase;
+        if (ph === 'boarding') {
+          return {
+            kind: 'coaster_exit',
+            prompt: 'Press E Exit · F Launch Now · V Camera',
+            actionLabel: 'Exit Ride',
+          };
+        }
+        if (ph === 'exiting') {
+          return {
+            kind: 'coaster_exit',
+            prompt: 'Ride Finished! Press E to Exit · V Camera',
+            actionLabel: 'Exit Ride',
+          };
+        }
+        return {
+          kind: 'occupied',
+          prompt: 'Hang On! Press V to Switch Camera',
+          actionLabel: null,
+        };
+      } else {
+        const ph = this.ridesState.tower.phase;
+        if (ph === 'boarding') {
+          return {
+            kind: 'tower_exit',
+            prompt: 'Press E Exit · F Launch Now · V Camera',
+            actionLabel: 'Exit Ride',
+          };
+        }
+        if (ph === 'exiting') {
+          return {
+            kind: 'tower_exit',
+            prompt: 'Safe Landing! Press E to Exit · V Camera',
+            actionLabel: 'Exit Ride',
+          };
+        }
+        return {
+          kind: 'occupied',
+          prompt: 'Hold Tight! Press V to Switch Camera',
+          actionLabel: null,
+        };
+      }
+    }
+
     if (this.localSeatId) {
       const seat = PARK_SEATS.find((s) => s.id === this.localSeatId);
       if (seat?.kind === 'swing') {
@@ -1235,6 +1449,62 @@ export class ChaosEngine {
         return { kind: 'stand', prompt: 'W/S to Bounce · Press E or Space to Exit', actionLabel: 'Exit' };
       }
       return { kind: 'stand', prompt: 'Press E or Space to Stand Up', actionLabel: 'Stand' };
+    }
+
+    // Mega Roller Coaster Station Boarding
+    if (
+      Math.hypot(this.playerPos.x - COASTER_STATION.x, this.playerPos.z - COASTER_STATION.z) < 5.6 &&
+      Math.abs(this.playerPos.y - COASTER_STATION.y) < 2.4
+    ) {
+      const c = this.ridesState.coaster;
+      const openSeats = COASTER_SEAT_COUNT - Object.keys(c.seats).length;
+      if (c.phase === 'running') {
+        return {
+          kind: 'occupied',
+          prompt: 'Mega Coaster Running — Wait at Station',
+          actionLabel: null,
+        };
+      }
+      if (openSeats <= 0) {
+        return {
+          kind: 'occupied',
+          prompt: 'Mega Coaster Full (6/6)',
+          actionLabel: null,
+        };
+      }
+      return {
+        kind: 'coaster_board',
+        prompt: `Press E to Board Mega Coaster (${openSeats}/${COASTER_SEAT_COUNT} seats free)`,
+        actionLabel: 'Board Coaster',
+      };
+    }
+
+    // Free Fall Tower Boarding Deck
+    if (
+      Math.hypot(this.playerPos.x - TOWER_POS.x, this.playerPos.z - TOWER_POS.z) < 5.0 &&
+      Math.abs(this.playerPos.y - TOWER_POS.deckY) < 2.4
+    ) {
+      const t = this.ridesState.tower;
+      const openSeats = TOWER_SEAT_COUNT - Object.keys(t.seats).length;
+      if (t.phase !== 'boarding' && t.phase !== 'exiting') {
+        return {
+          kind: 'occupied',
+          prompt: 'Chaos Drop Cycling — Wait on Deck',
+          actionLabel: null,
+        };
+      }
+      if (openSeats <= 0) {
+        return {
+          kind: 'occupied',
+          prompt: 'Chaos Drop Full (6/6)',
+          actionLabel: null,
+        };
+      }
+      return {
+        kind: 'tower_board',
+        prompt: `Press E to Board Chaos Drop Tower (${openSeats}/${TOWER_SEAT_COUNT} seats free)`,
+        actionLabel: 'Board Tower',
+      };
     }
 
     if (this.parkState.ball.holderId === this.localPlayerId) {
@@ -1494,6 +1764,113 @@ export class ChaosEngine {
   public triggerInteractDoor() {
     const ctx = this.getContextInteraction();
     if (!ctx || ctx.kind === 'occupied') return;
+
+    if (ctx.kind === 'coaster_board') {
+      if (this.localSkateboardId) this.dismountSkateboard();
+      const c = this.ridesState.coaster;
+      if (c.phase !== 'boarding' && c.phase !== 'exiting') return;
+      let chosenIdx = -1;
+      for (let i = 0; i < COASTER_SEAT_COUNT; i++) {
+        if (!c.seats[`coaster-${i}`]) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      if (chosenIdx < 0) return;
+      this.localRideSeat = { ride: 'coaster', seatIndex: chosenIdx };
+      this.rideThirdPerson = false;
+      this.rideLookOffsetYaw = 0;
+      this.rideLookOffsetPitch = 0;
+      c.seats[`coaster-${chosenIdx}`] = this.localPlayerId;
+      if (c.phase === 'exiting') {
+        c.phase = 'boarding';
+        c.exitingRemaining = 0;
+        c.boardingRemaining = 4.5;
+      } else if (c.boardingRemaining <= 0) {
+        c.boardingRemaining = 4.5;
+      }
+      const tf = getCoasterSeatTransform(chosenIdx, c.s);
+      this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+      this.playerVel.set(0, 0, 0);
+      sound.playRideLatch();
+      this.showTrickBanner(`Coaster Seat #${chosenIdx + 1} Ready!`);
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'coaster_board' });
+      }
+      return;
+    }
+
+    if (ctx.kind === 'coaster_exit') {
+      const c = this.ridesState.coaster;
+      if (c.phase !== 'boarding' && c.phase !== 'exiting') return;
+      for (const [sid, pid] of Object.entries(c.seats)) {
+        if (pid === this.localPlayerId) delete c.seats[sid];
+      }
+      this.localRideSeat = null;
+      this.rideThirdPerson = false;
+      if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
+      this.playerPos.set(COASTER_STATION.exitX, COASTER_STATION.exitY, COASTER_STATION.exitZ);
+      this.playerVel.set(0, 0, 0);
+      this.grounded = true;
+      sound.playSit();
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'coaster_exit' });
+      }
+      return;
+    }
+
+    if (ctx.kind === 'tower_board') {
+      if (this.localSkateboardId) this.dismountSkateboard();
+      const t = this.ridesState.tower;
+      if (t.phase !== 'boarding' && t.phase !== 'exiting') return;
+      let chosenIdx = -1;
+      for (let i = 0; i < TOWER_SEAT_COUNT; i++) {
+        if (!t.seats[`tower-${i}`]) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      if (chosenIdx < 0) return;
+      this.localRideSeat = { ride: 'tower', seatIndex: chosenIdx };
+      this.rideThirdPerson = false;
+      this.rideLookOffsetYaw = 0;
+      this.rideLookOffsetPitch = 0;
+      t.seats[`tower-${chosenIdx}`] = this.localPlayerId;
+      if (t.phase === 'exiting') {
+        t.phase = 'boarding';
+        t.phaseTimer = 4.5;
+      } else if (t.phaseTimer <= 0) {
+        t.phaseTimer = 4.5;
+      }
+      const tf = getTowerSeatTransform(chosenIdx, t.height);
+      this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+      this.playerVel.set(0, 0, 0);
+      sound.playRideLatch();
+      this.showTrickBanner(`Chaos Drop Seat #${chosenIdx + 1}!`);
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'tower_board' });
+      }
+      return;
+    }
+
+    if (ctx.kind === 'tower_exit') {
+      const t = this.ridesState.tower;
+      if (t.phase !== 'boarding' && t.phase !== 'exiting') return;
+      for (const [sid, pid] of Object.entries(t.seats)) {
+        if (pid === this.localPlayerId) delete t.seats[sid];
+      }
+      this.localRideSeat = null;
+      this.rideThirdPerson = false;
+      if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
+      this.playerPos.set(TOWER_POS.exitX, TOWER_POS.exitY, TOWER_POS.exitZ);
+      this.playerVel.set(0, 0, 0);
+      this.grounded = true;
+      sound.playSit();
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'tower_exit' });
+      }
+      return;
+    }
 
     if (ctx.kind === 'skate_dismount') {
       this.dismountSkateboard();
@@ -1766,6 +2143,11 @@ export class ChaosEngine {
     if (this.mode === 'menu' || this.overlayOpen) return;
     if (this.pointerLocked) {
       const scale = 0.0022 * this.sensitivity;
+      if (this.localRideSeat) {
+        this.rideLookOffsetYaw = THREE.MathUtils.clamp(this.rideLookOffsetYaw - e.movementX * scale, -1.35, 1.35);
+        this.rideLookOffsetPitch = THREE.MathUtils.clamp(this.rideLookOffsetPitch - e.movementY * scale, -0.95, 0.95);
+        return;
+      }
       this.yaw -= e.movementX * scale;
       this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * scale, -1.42, 1.42);
     } else if (this.draggingLook) {
@@ -1788,8 +2170,12 @@ export class ChaosEngine {
       this.jumpBufferTimer = 0.14;
     } else if (e.code === 'KeyE') {
       this.triggerInteractDoor();
+    } else if (e.code === 'KeyV') {
+      this.toggleRideCamera();
     } else if (e.code === 'KeyF') {
-      if (this.localSkateboardId) {
+      if (this.localRideSeat) {
+        this.launchCurrentRide();
+      } else if (this.localSkateboardId) {
         this.triggerSkateTrick();
       } else if (this.getLocalHeldItem()) {
         this.useHeldItem();
@@ -1925,6 +2311,22 @@ export class ChaosEngine {
 
   private resolvePhysics(dt: number, worldTimeSec: number) {
     if (this.matchPhase !== 'playing' || !this.alive) return;
+
+    // 0. Seated on Mega Roller Coaster or Free Fall Tower (locked cleanly to seat)
+    if (this.localRideSeat) {
+      if (this.localRideSeat.ride === 'coaster') {
+        const tf = getCoasterSeatTransform(this.localRideSeat.seatIndex, this.coasterSInterp);
+        this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+        this.yaw = tf.yaw + this.rideLookOffsetYaw;
+      } else {
+        const tf = getTowerSeatTransform(this.localRideSeat.seatIndex, this.towerHeightInterp);
+        this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+        this.yaw = tf.yaw + this.rideLookOffsetYaw;
+      }
+      this.playerVel.set(0, 0, 0);
+      this.grounded = true;
+      return;
+    }
 
     // 1. Sliding down the Playground Slide Chute
     if (this.slidingActive) {
@@ -2466,6 +2868,80 @@ export class ChaosEngine {
       this.cityVisuals.update(this.cityState, this.elapsedTime, dt);
     }
 
+    // Step Extreme Amusement Park Rides (local sim in Explore/Practice, smooth interpolation in MP)
+    if (this.ridesVisuals) {
+      if (this.mode !== 'multiplayer') {
+        const activeIds = new Set<string>([this.localPlayerId || 'local']);
+        const ev = stepRidesSimulation(this.ridesState, dt, activeIds);
+        if (ev.coasterLaunched) this.handleRidesSfx({ kind: 'coaster_launch' });
+        if (ev.coasterBraked) this.handleRidesSfx({ kind: 'coaster_brake' });
+        if (ev.coasterFinished) this.handleRidesSfx({ kind: 'coaster_finish' });
+        if (ev.towerLocked) this.handleRidesSfx({ kind: 'tower_lock' });
+        if (ev.towerAscending) this.handleRidesSfx({ kind: 'tower_ascend' });
+        if (ev.towerTopPause) this.handleRidesSfx({ kind: 'tower_top' });
+        if (ev.towerDrop) this.handleRidesSfx({ kind: 'tower_drop' });
+        if (ev.towerBraked) this.handleRidesSfx({ kind: 'tower_brake' });
+        if (ev.towerFinished) this.handleRidesSfx({ kind: 'tower_finish' });
+      }
+
+      // Smooth wrap-around interpolation for coaster S and tower height
+      if (this.mode !== 'multiplayer') {
+        this.coasterSInterp = this.ridesState.coaster.s;
+        this.towerHeightInterp = this.ridesState.tower.height;
+      } else {
+        let diffS = this.ridesState.coaster.s - this.coasterSInterp;
+        if (diffS < -0.5) diffS += 1.0;
+        if (diffS > 0.5) diffS -= 1.0;
+        this.coasterSInterp = (((this.coasterSInterp + diffS * Math.min(1, dt * 15)) % 1) + 1) % 1;
+        this.towerHeightInterp = THREE.MathUtils.damp(this.towerHeightInterp, this.ridesState.tower.height, 15, dt);
+      }
+
+      // Wind intensity & ride audio loop while riding
+      let windIntensity = 0;
+      const nowMs = performance.now();
+      if (this.localRideSeat?.ride === 'coaster' && this.ridesState.coaster.phase === 'running') {
+        const spd = this.ridesState.coaster.speed;
+        if (this.ridesState.coaster.s < 0.24 && nowMs - this.lastLiftClickAt > 260) {
+          this.lastLiftClickAt = nowMs;
+          sound.playCoasterLiftClick();
+        }
+        if (spd > 15) {
+          windIntensity = Math.min(1, (spd - 15) / 18);
+          if (nowMs - this.lastWindSfxAt > 240) {
+            this.lastWindSfxAt = nowMs;
+            sound.playRideWindBurst(windIntensity);
+          }
+          const sample = evaluateCoasterTrack(this.coasterSInterp);
+          if ((sample.inLoop || spd > 24) && nowMs - this.lastScreamSfxAt > 2800) {
+            this.lastScreamSfxAt = nowMs;
+            sound.playFunnyScream(sample.inLoop ? 1.18 : 0.95);
+            this.showTrickBanner(sample.inLoop ? '360° LOOP!! WOOO!' : 'SPEED DROP!!');
+          }
+        }
+      } else if (this.localRideSeat?.ride === 'tower') {
+        const tp = this.ridesState.tower.phase;
+        if (tp === 'ascending' && nowMs - this.lastLiftClickAt > 360) {
+          this.lastLiftClickAt = nowMs;
+          sound.playCoasterLiftClick();
+        } else if (tp === 'dropping') {
+          windIntensity = Math.min(1, Math.abs(this.ridesState.tower.velY) / 24);
+          if (nowMs - this.lastWindSfxAt > 200) {
+            this.lastWindSfxAt = nowMs;
+            sound.playRideWindBurst(1.0);
+          }
+        }
+      }
+
+      this.ridesVisuals.update(
+        this.ridesState,
+        this.elapsedTime,
+        dt,
+        this.coasterSInterp,
+        this.towerHeightInterp,
+        windIntensity
+      );
+    }
+
     const now = performance.now();
     for (const dm of this.practiceDummies) {
       if (now < dm.downUntil) {
@@ -2560,24 +3036,68 @@ export class ChaosEngine {
   }
 
   private stepRemotePlayers(dt: number) {
-    for (const r of this.remotePlayers.values()) {
+    for (const [id, r] of this.remotePlayers.entries()) {
       if (r.alive) {
-        const alpha = 1 - Math.exp(-15 * dt);
-        _v3.copy(r.currentPos);
-        r.currentPos.lerp(r.targetPos, alpha);
-        r.visual.root.position.copy(r.currentPos);
+        // Check if remote player is seated in Roller Coaster or Free Fall Tower
+        let coasterSeatIdx = -1;
+        for (const [sid, pid] of Object.entries(this.ridesState.coaster.seats)) {
+          if (pid === id) {
+            coasterSeatIdx = Number(sid.split('-')[1]) || 0;
+            break;
+          }
+        }
+        let towerSeatIdx = -1;
+        if (coasterSeatIdx < 0) {
+          for (const [sid, pid] of Object.entries(this.ridesState.tower.seats)) {
+            if (pid === id) {
+              towerSeatIdx = Number(sid.split('-')[1]) || 0;
+              break;
+            }
+          }
+        }
 
-        let diff = r.targetYaw - r.currentYaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        r.currentYaw += diff * alpha;
-        r.visual.root.rotation.y = r.currentYaw;
+        if (coasterSeatIdx >= 0) {
+          const tf = getCoasterSeatTransform(coasterSeatIdx, this.coasterSInterp);
+          r.currentPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+          r.visual.root.position.copy(r.currentPos);
+          r.visual.root.quaternion.set(tf.quat.x, tf.quat.y, tf.quat.z, tf.quat.w);
+          const thrilling = this.ridesState.coaster.phase === 'running' && this.ridesState.coaster.speed > 15;
+          const flail = thrilling ? Math.sin(this.elapsedTime * 16 + coasterSeatIdx) * 0.38 : 0;
+          r.visual.leftLeg.rotation.x = -1.25;
+          r.visual.rightLeg.rotation.x = -1.25;
+          r.visual.leftArm.rotation.x = thrilling ? -2.6 + flail : -0.3;
+          r.visual.rightArm.rotation.x = thrilling ? -2.6 - flail : -0.3;
+        } else if (towerSeatIdx >= 0) {
+          const tf = getTowerSeatTransform(towerSeatIdx, this.towerHeightInterp);
+          r.currentPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+          r.visual.root.position.copy(r.currentPos);
+          r.visual.root.rotation.set(0, tf.yaw, 0);
+          const dropping = this.ridesState.tower.phase === 'dropping';
+          const flail = dropping ? Math.sin(this.elapsedTime * 20 + towerSeatIdx) * 0.45 : 0;
+          r.visual.leftLeg.rotation.x = -1.2;
+          r.visual.rightLeg.rotation.x = -1.2;
+          r.visual.leftArm.rotation.x = dropping ? -2.75 + flail : -0.25;
+          r.visual.rightArm.rotation.x = dropping ? -2.75 - flail : -0.25;
+        } else {
+          r.visual.root.rotation.set(0, r.currentYaw, 0);
+          const alpha = 1 - Math.exp(-15 * dt);
+          _v3.copy(r.currentPos);
+          r.currentPos.lerp(r.targetPos, alpha);
+          r.visual.root.position.copy(r.currentPos);
 
-        const speed = r.currentPos.distanceTo(_v3) / Math.max(dt, 0.001);
-        const swing = speed > 0.6 ? Math.sin(this.elapsedTime * 11) * 0.55 : 0;
-        r.visual.leftLeg.rotation.x = swing;
-        r.visual.rightLeg.rotation.x = -swing;
-        r.visual.leftArm.rotation.x = -swing * 0.7;
+          let diff = r.targetYaw - r.currentYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          r.currentYaw += diff * alpha;
+          r.visual.root.rotation.y = r.currentYaw;
+
+          const speed = r.currentPos.distanceTo(_v3) / Math.max(dt, 0.001);
+          const swing = speed > 0.6 ? Math.sin(this.elapsedTime * 11) * 0.55 : 0;
+          r.visual.leftLeg.rotation.x = swing;
+          r.visual.rightLeg.rotation.x = -swing;
+          r.visual.leftArm.rotation.x = -swing * 0.7;
+          r.visual.rightArm.rotation.x = 0;
+        }
       } else if (r.ragdollTime > 0) {
         r.ragdollTime -= dt;
         r.ragdollVel.y -= 20 * dt;
@@ -2635,16 +3155,116 @@ export class ChaosEngine {
       const shakeY = (Math.random() - 0.5) * this.cameraShake;
 
       if (this.alive) {
-        const skateBobSuppress = this.localSkateboardId ? 0 : bobY;
-        const skateEyeBump = this.localSkateboardId ? 0.14 : 0;
-        const rollAngle = this.localSkateboardId ? this.skateRoll * 0.35 : 0;
-        this.camera.position.set(
-          this.playerPos.x + shakeX,
-          this.playerPos.y + PLAYER_EYE_HEIGHT + skateBobSuppress + skateEyeBump + shakeY,
-          this.playerPos.z
-        );
-        this.camera.rotation.set(this.pitch, this.yaw, rollAngle, 'YXZ');
+        if (this.localRideSeat) {
+          if (this.localRideSeat.ride === 'coaster') {
+            const tf = getCoasterSeatTransform(this.localRideSeat.seatIndex, this.coasterSInterp);
+            _qSeat.set(tf.quat.x, tf.quat.y, tf.quat.z, tf.quat.w);
+
+            if (this.rideThirdPerson) {
+              // 3rd Person Chase Camera behind & above coaster train
+              this.camera.position.set(
+                tf.pos.x - tf.forward.x * 5.8 + tf.up.x * 2.5 + shakeX,
+                tf.pos.y - tf.forward.y * 5.8 + tf.up.y * 2.5 + shakeY,
+                tf.pos.z - tf.forward.z * 5.8 + tf.up.z * 2.5
+              );
+              this.camera.up.set(tf.up.x, tf.up.y, tf.up.z);
+              this.camera.lookAt(
+                tf.pos.x + tf.forward.x * 2.2 + tf.up.x * 0.6,
+                tf.pos.y + tf.forward.y * 2.2 + tf.up.y * 0.6,
+                tf.pos.z + tf.forward.z * 2.2 + tf.up.z * 0.6
+              );
+              this.camera.up.set(0, 1, 0);
+            } else {
+              // 1st Person Coaster POV aligned to loops & banking + free look
+              this.camera.position.set(tf.eyePos.x + shakeX, tf.eyePos.y + shakeY, tf.eyePos.z);
+              _euler.set(this.rideLookOffsetPitch, this.rideLookOffsetYaw, 0, 'YXZ');
+              _qLook.setFromEuler(_euler);
+              this.camera.quaternion.copy(_qSeat).multiply(_qLook);
+            }
+
+            if (this.localThirdPersonAvatar) {
+              this.localThirdPersonAvatar.root.visible = this.rideThirdPerson;
+              if (this.rideThirdPerson) {
+                this.localThirdPersonAvatar.root.position.set(tf.pos.x, tf.pos.y, tf.pos.z);
+                this.localThirdPersonAvatar.root.quaternion.copy(_qSeat);
+                const thrilling = this.ridesState.coaster.phase === 'running' && this.ridesState.coaster.speed > 15;
+                const flail = thrilling ? Math.sin(this.elapsedTime * 16) * 0.38 : 0;
+                this.localThirdPersonAvatar.leftLeg.rotation.x = -1.25;
+                this.localThirdPersonAvatar.rightLeg.rotation.x = -1.25;
+                this.localThirdPersonAvatar.leftArm.rotation.x = thrilling ? -2.6 + flail : -0.3;
+                this.localThirdPersonAvatar.rightArm.rotation.x = thrilling ? -2.6 - flail : -0.3;
+              }
+            }
+
+            const targetRideFov =
+              this.ridesState.coaster.phase === 'running'
+                ? 75 + Math.max(0, (this.ridesState.coaster.speed - 12) * 0.65)
+                : 75;
+            if (Math.abs(this.camera.fov - targetRideFov) > 0.1) {
+              this.camera.fov = THREE.MathUtils.damp(this.camera.fov, Math.min(92, targetRideFov), 6, dt);
+              this.camera.updateProjectionMatrix();
+            }
+          } else {
+            // Free Fall Tower Camera (1st-person or 3rd-person outside view)
+            const tf = getTowerSeatTransform(this.localRideSeat.seatIndex, this.towerHeightInterp);
+            const dropJitter = this.ridesState.tower.phase === 'dropping' ? (Math.random() - 0.5) * 0.09 : 0;
+
+            if (this.rideThirdPerson) {
+              const ang = (this.localRideSeat.seatIndex / TOWER_SEAT_COUNT) * Math.PI * 2 + this.rideLookOffsetYaw;
+              this.camera.position.set(
+                TOWER_POS.x + Math.cos(ang) * 9.5,
+                Math.max(2.2, this.towerHeightInterp + 3.2 + this.rideLookOffsetPitch * 4.0),
+                TOWER_POS.z + Math.sin(ang) * 9.5
+              );
+              this.camera.lookAt(TOWER_POS.x, this.towerHeightInterp + 0.8, TOWER_POS.z);
+            } else {
+              this.camera.position.set(
+                tf.eyePos.x + shakeX + dropJitter,
+                tf.eyePos.y + shakeY + dropJitter,
+                tf.eyePos.z
+              );
+              this.camera.rotation.set(
+                this.rideLookOffsetPitch,
+                tf.yaw + this.rideLookOffsetYaw,
+                0,
+                'YXZ'
+              );
+            }
+
+            if (this.localThirdPersonAvatar) {
+              this.localThirdPersonAvatar.root.visible = this.rideThirdPerson;
+              if (this.rideThirdPerson) {
+                this.localThirdPersonAvatar.root.position.set(tf.pos.x, tf.pos.y, tf.pos.z);
+                this.localThirdPersonAvatar.root.rotation.set(0, tf.yaw, 0);
+                const dropping = this.ridesState.tower.phase === 'dropping';
+                const flail = dropping ? Math.sin(this.elapsedTime * 20) * 0.45 : 0;
+                this.localThirdPersonAvatar.leftLeg.rotation.x = -1.2;
+                this.localThirdPersonAvatar.rightLeg.rotation.x = -1.2;
+                this.localThirdPersonAvatar.leftArm.rotation.x = dropping ? -2.75 + flail : -0.25;
+                this.localThirdPersonAvatar.rightArm.rotation.x = dropping ? -2.75 - flail : -0.25;
+              }
+            }
+
+            const dropFov = this.ridesState.tower.phase === 'dropping' ? 88 : 75;
+            if (Math.abs(this.camera.fov - dropFov) > 0.1) {
+              this.camera.fov = THREE.MathUtils.damp(this.camera.fov, dropFov, 7, dt);
+              this.camera.updateProjectionMatrix();
+            }
+          }
+        } else {
+          if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
+          const skateBobSuppress = this.localSkateboardId ? 0 : bobY;
+          const skateEyeBump = this.localSkateboardId ? 0.14 : 0;
+          const rollAngle = this.localSkateboardId ? this.skateRoll * 0.35 : 0;
+          this.camera.position.set(
+            this.playerPos.x + shakeX,
+            this.playerPos.y + PLAYER_EYE_HEIGHT + skateBobSuppress + skateEyeBump + shakeY,
+            this.playerPos.z
+          );
+          this.camera.rotation.set(this.pitch, this.yaw, rollAngle, 'YXZ');
+        }
       } else {
+        if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
         this.camera.position.set(this.playerPos.x, Math.max(2, this.playerPos.y + 4.5), this.playerPos.z + 3.5);
         this.camera.lookAt(this.playerPos.x, Math.max(0, this.playerPos.y), this.playerPos.z);
       }
@@ -2653,7 +3273,8 @@ export class ChaosEngine {
         this.mode === 'practice' ||
         (this.mode === 'multiplayer' && (this.matchPhase === 'playing' || this.matchPhase === 'countdown'));
       const holdingBall = this.parkState.ball.holderId === this.localPlayerId;
-      this.weaponMount.visible = isCombatActive && !holdingBall && !this.localSeatId && !this.slidingActive;
+      this.weaponMount.visible =
+        isCombatActive && !holdingBall && !this.localSeatId && !this.slidingActive && !this.localRideSeat;
 
       this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 16, dt);
       const reloadTilt = this.reloadEndAt > now ? Math.sin(((this.reloadEndAt - now) / 300) * Math.PI) * 0.6 : 0;
@@ -2684,6 +3305,28 @@ export class ChaosEngine {
         const interactCtx = this.getContextInteraction();
         const heldItem = this.getLocalHeldItem();
         const heldCat = heldItem ? getShopItemCatalog(heldItem.catalogId) : undefined;
+
+        let rideName: string | null = null;
+        let ridePhase: string | null = null;
+        let rideSeatsOpen = 0;
+        let rideCountdown = 0;
+        let rideCanExit = false;
+        if (this.localRideSeat?.ride === 'coaster') {
+          const c = this.ridesState.coaster;
+          rideName = 'Mega Roller Coaster';
+          ridePhase = c.phase;
+          rideSeatsOpen = COASTER_SEAT_COUNT - Object.keys(c.seats).length;
+          rideCountdown = c.phase === 'boarding' ? c.boardingRemaining : c.exitingRemaining;
+          rideCanExit = c.phase === 'boarding' || c.phase === 'exiting';
+        } else if (this.localRideSeat?.ride === 'tower') {
+          const t = this.ridesState.tower;
+          rideName = 'Chaos Drop Tower';
+          ridePhase = t.phase;
+          rideSeatsOpen = TOWER_SEAT_COUNT - Object.keys(t.seats).length;
+          rideCountdown = t.phaseTimer;
+          rideCanExit = t.phase === 'boarding' || t.phase === 'exiting';
+        }
+
         this.callbacks.onHudUpdate({
           health: this.health,
           maxHealth: this.maxHealth,
@@ -2716,6 +3359,13 @@ export class ChaosEngine {
           skateSpeed: this.localSkateboardId ? Math.abs(this.skateForwardVel) : 0,
           trickLabel: now < this.trickLabelUntil ? this.trickLabel : null,
           jumpBoost: Date.now() < this.jumpBoostUntil,
+          isRiding: Boolean(this.localRideSeat),
+          rideName,
+          ridePhase,
+          rideSeatsOpen,
+          rideCountdown,
+          rideThirdPerson: this.rideThirdPerson,
+          rideCanExit,
         });
       }
     }

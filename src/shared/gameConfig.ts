@@ -1,8 +1,10 @@
 export * from './chaosCityData.ts';
 export * from './parkData.ts';
 export * from './cityFeaturesData.ts';
+export * from './ridesData.ts';
 import type { ParkStateSnapshot } from './parkData.ts';
 import type { CityFeaturesStateSnapshot } from './cityFeaturesData.ts';
+import type { RidesStateSnapshot } from './ridesData.ts';
 
 export type GameMode = 'ffa' | 'team' | 'knockout' | 'slipper';
 
@@ -239,6 +241,7 @@ export interface RoomStatePayload {
   doors?: Record<string, boolean>;
   park?: ParkStateSnapshot;
   city?: CityFeaturesStateSnapshot;
+  rides?: RidesStateSnapshot;
   serverTime: number;
 }
 

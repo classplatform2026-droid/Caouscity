@@ -12,14 +12,26 @@ import {
 } from './chaosCityData.ts';
 import type {
   BoxCollider,
+  CylinderCollider,
   PyramidRoofCollider,
   RampCollider,
 } from './chaosCityData.ts';
+import {
+  RIDE_STATIC_BOXES,
+  RIDE_STATIC_CYLINDERS,
+  RIDE_STATIC_RAMPS,
+} from './ridesData.ts';
 
 export const COLLIDER_PLAYER_RADIUS = 0.55;
 export const COLLIDER_PLAYER_HEIGHT = 1.85;
 
-export const ALL_STATIC_BOXES: BoxCollider[] = [...MAP_BOXES, ...PROP_BOX_COLLIDERS];
+export const ALL_STATIC_BOXES: BoxCollider[] = [
+  ...MAP_BOXES,
+  ...PROP_BOX_COLLIDERS,
+  ...RIDE_STATIC_BOXES,
+];
+export const ALL_RAMPS: RampCollider[] = [...RAMPS, ...RIDE_STATIC_RAMPS];
+export const ALL_CYLINDERS: CylinderCollider[] = [...CYLINDER_COLLIDERS, ...RIDE_STATIC_CYLINDERS];
 
 export interface ActorCylinder {
   x: number;
@@ -272,7 +284,7 @@ export function stepPlayerSubstep(state: PhysicsState, opts: StepPhysicsOptions)
 
       // If walking along a ramp whose top meets this box's top surface, allow seamless slope transition
       let onConnectingRamp = false;
-      for (const r of RAMPS) {
+      for (const r of ALL_RAMPS) {
         if (Math.abs(boxTop - (r.y + r.height)) > 0.15) continue;
         const halfRW = r.w * 0.5 + COLLIDER_PLAYER_RADIUS * 0.35;
         const halfRD = r.d * 0.5 + COLLIDER_PLAYER_RADIUS * 0.35;
@@ -308,7 +320,7 @@ export function stepPlayerSubstep(state: PhysicsState, opts: StepPhysicsOptions)
     }
 
     // Solid side/back walls for ramps when player is underneath/below ramp surface
-    for (const r of RAMPS) {
+    for (const r of ALL_RAMPS) {
       if (state.y + COLLIDER_PLAYER_HEIGHT <= r.y + 0.05) continue;
       const rampBox: BoxCollider = {
         id: r.id,
@@ -327,8 +339,8 @@ export function stepPlayerSubstep(state: PhysicsState, opts: StepPhysicsOptions)
       }
     }
 
-    // Solid cylindrical props, tree trunks, rocks, silo, gazebo pillars
-    for (const cyl of CYLINDER_COLLIDERS) {
+    // Solid cylindrical props, tree trunks, rocks, silo, gazebo pillars, tower spine
+    for (const cyl of ALL_CYLINDERS) {
       const cylTop = cyl.y + cyl.h;
       if (state.y >= cylTop - 0.04 || state.y + COLLIDER_PLAYER_HEIGHT <= cyl.y + 0.04) {
         continue;
@@ -400,7 +412,7 @@ export function stepPlayerSubstep(state: PhysicsState, opts: StepPhysicsOptions)
   // Compute highest valid supporting floor at (x, z)
   let supportY = getTerrainHeightAt(state.x, state.z);
 
-  for (const r of RAMPS) {
+  for (const r of ALL_RAMPS) {
     const halfW = r.w * 0.5 + COLLIDER_PLAYER_RADIUS * 0.35;
     const halfD = r.d * 0.5 + COLLIDER_PLAYER_RADIUS * 0.35;
     if (Math.abs(state.x - r.x) <= halfW && Math.abs(state.z - r.z) <= halfD) {
@@ -421,7 +433,7 @@ export function stepPlayerSubstep(state: PhysicsState, opts: StepPhysicsOptions)
     }
   }
 
-  for (const cyl of CYLINDER_COLLIDERS) {
+  for (const cyl of ALL_CYLINDERS) {
     if (!cyl.walkable) continue;
     const comb = cyl.r + COLLIDER_PLAYER_RADIUS * 0.72;
     const dx = state.x - cyl.x;
@@ -483,7 +495,7 @@ export function resolveStaticOverlap(
         resolveCircleVsBoxXZ(tmp, box, COLLIDER_PLAYER_RADIUS);
       }
     }
-    for (const cyl of CYLINDER_COLLIDERS) {
+    for (const cyl of ALL_CYLINDERS) {
       if (tmp.y >= cyl.y + cyl.h - 0.05 || tmp.y + COLLIDER_PLAYER_HEIGHT <= cyl.y + 0.05) continue;
       resolveCircleVsCylinderXZ(tmp, cyl.x, cyl.z, cyl.r + COLLIDER_PLAYER_RADIUS);
     }
@@ -512,7 +524,7 @@ export function checkWorldHitPoint(
     return true;
   }
 
-  for (const r of RAMPS) {
+  for (const r of ALL_RAMPS) {
     if (
       Math.abs(px - r.x) <= r.w * 0.5 &&
       Math.abs(pz - r.z) <= r.d * 0.5 &&
@@ -539,7 +551,7 @@ export function checkWorldHitPoint(
     }
   }
 
-  for (const cyl of CYLINDER_COLLIDERS) {
+  for (const cyl of ALL_CYLINDERS) {
     if (py >= cyl.y && py <= cyl.y + cyl.h) {
       const dx = px - cyl.x;
       const dz = pz - cyl.z;

@@ -34,6 +34,8 @@ interface GameHUDProps {
   onSwitchWeapon: (w: WeaponId) => void;
   onLeaveMatch: () => void;
   onRequestAim: () => void;
+  onToggleRideCamera?: () => void;
+  onLaunchRide?: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -65,6 +67,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSwitchWeapon,
   onLeaveMatch,
   onRequestAim,
+  onToggleRideCamera,
+  onLaunchRide,
 }) => {
   const localPlayer = players.find((p) => p.id === localPlayerId);
   const spec = WEAPONS[hud.weapon];
@@ -204,7 +208,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       </div>
 
       {/* Center Crosshair */}
-      {phase === 'playing' && hud.alive && (
+      {phase === 'playing' && hud.alive && !hud.isRiding && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="relative w-8 h-8 flex items-center justify-center">
             <div className="w-1.5 h-1.5 rounded-full bg-white shadow-[0_0_4px_rgba(0,0,0,0.9)]" />
@@ -238,9 +242,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Skateboard Speedometer & Held Item Chip */}
-      {phase === 'playing' && hud.alive && (hud.ridingSkateboard || hud.heldItemName) && (
-        <div className="absolute bottom-36 left-1/2 -translate-x-1/2 flex items-center gap-2">
+      {/* Skateboard Speedometer, Held Item & Active Ride Status Chip */}
+      {phase === 'playing' && hud.alive && (hud.ridingSkateboard || hud.heldItemName || hud.isRiding) && (
+        <div className="absolute bottom-38 left-1/2 -translate-x-1/2 flex items-center gap-2 pointer-events-auto">
           {hud.ridingSkateboard && (
             <div className="px-3 py-1 rounded-lg bg-slate-950/85 border border-sky-400/50 text-xs font-bold text-sky-300 tabular-nums">
               Skate · {hud.skateSpeed.toFixed(1)} m/s
@@ -249,6 +253,43 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           {hud.heldItemName && (
             <div className="px-3 py-1 rounded-lg bg-slate-950/85 border border-indigo-400/50 text-xs font-bold text-indigo-200">
               Holding: {hud.heldItemName}
+            </div>
+          )}
+          {hud.isRiding && hud.rideName && (
+            <div className="px-3 py-1.5 rounded-xl bg-slate-950/90 border border-orange-400/60 text-xs font-bold text-white flex items-center gap-2.5 shadow-lg">
+              <span className="text-orange-300">{hud.rideName}</span>
+              <span className="text-slate-400">·</span>
+              <span className="uppercase text-amber-300 tabular-nums">
+                {hud.ridePhase === 'boarding'
+                  ? `Departing ${Math.ceil(hud.rideCountdown)}s`
+                  : hud.ridePhase === 'top_pause'
+                    ? 'TOP SUMMIT!'
+                    : hud.ridePhase === 'dropping'
+                      ? 'FREE FALL!'
+                      : hud.ridePhase}
+              </span>
+              {!isTouchLayout && (
+                <>
+                  {hud.ridePhase === 'boarding' && onLaunchRide && (
+                    <button
+                      type="button"
+                      onClick={onLaunchRide}
+                      className="px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold hover:bg-emerald-300"
+                    >
+                      Launch [F]
+                    </button>
+                  )}
+                  {onToggleRideCamera && (
+                    <button
+                      type="button"
+                      onClick={onToggleRideCamera}
+                      className="px-2 py-0.5 rounded bg-sky-400 text-slate-950 font-bold hover:bg-sky-300"
+                    >
+                      {hud.rideThirdPerson ? '1st Cam [V]' : '3rd Cam [V]'}
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>

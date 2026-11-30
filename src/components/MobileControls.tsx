@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Crosshair, RotateCw, ArrowUp, Zap, Repeat, Hand, Sparkles } from 'lucide-react';
+import { Crosshair, RotateCw, ArrowUp, Zap, Repeat, Hand, Sparkles, Video, Rocket } from 'lucide-react';
 import { WeaponId, WEAPONS } from '../shared/gameConfig';
 
 interface MobileControlsProps {
@@ -10,6 +10,9 @@ interface MobileControlsProps {
   holdingBall: boolean;
   ridingSkateboard: boolean;
   holdingItem: boolean;
+  isRiding: boolean;
+  ridePhase: string | null;
+  rideThirdPerson: boolean;
   currentWeapon: WeaponId;
   onJoystick: (x: number, y: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
@@ -17,6 +20,8 @@ interface MobileControlsProps {
   onShootBall: () => void;
   onSkateTrick: () => void;
   onUseHeldItem: () => void;
+  onToggleRideCamera: () => void;
+  onLaunchRide: () => void;
   onJump: () => void;
   onReload: () => void;
   onCycleWeapon: () => void;
@@ -32,6 +37,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   holdingBall,
   ridingSkateboard,
   holdingItem,
+  isRiding,
+  ridePhase,
+  rideThirdPerson,
   currentWeapon,
   onJoystick,
   onLookDelta,
@@ -39,6 +47,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onShootBall,
   onSkateTrick,
   onUseHeldItem,
+  onToggleRideCamera,
+  onLaunchRide,
   onJump,
   onReload,
   onCycleWeapon,
@@ -176,7 +186,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             </button>
           )}
 
-          {holdingItem && (
+          {holdingItem && !isRiding && (
             <button
               type="button"
               onPointerDown={(e) => {
@@ -190,7 +200,35 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             </button>
           )}
 
-          {ridingSkateboard && (
+          {isRiding && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onToggleRideCamera();
+              }}
+              className="h-12 px-3.5 rounded-xl border-2 border-white bg-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 active:scale-95 shadow-lg"
+            >
+              <Video className="w-4 h-4" />
+              <span>{rideThirdPerson ? '1st View' : '3rd View'}</span>
+            </button>
+          )}
+
+          {isRiding && ridePhase === 'boarding' && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onLaunchRide();
+              }}
+              className="h-12 px-3.5 rounded-xl border-2 border-white bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 active:scale-95 shadow-lg"
+            >
+              <Rocket className="w-4 h-4" />
+              <span>Launch</span>
+            </button>
+          )}
+
+          {ridingSkateboard && !isRiding && (
             <button
               type="button"
               onPointerDown={(e) => {
@@ -204,7 +242,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             </button>
           )}
 
-          {!exploreMode && (
+          {!exploreMode && !isRiding && (
             <>
               <button
                 type="button"
@@ -233,60 +271,62 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           )}
         </div>
 
-        <div className="flex items-end gap-3 pointer-events-auto">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              onJump();
-            }}
-            className="w-16 h-16 rounded-2xl border-2 border-white/60 bg-sky-500/90 text-white font-display font-bold text-xs flex flex-col items-center justify-center shadow-lg active:scale-95"
-          >
-            <ArrowUp className="w-6 h-6" />
-            <span>{ridingSkateboard ? 'Ollie' : 'Jump'}</span>
-          </button>
-
-          {holdingBall ? (
+        {!isRiding && (
+          <div className="flex items-end gap-3 pointer-events-auto">
             <button
               type="button"
               onPointerDown={(e) => {
                 e.stopPropagation();
-                onShootBall();
+                onJump();
               }}
-              className="w-20 h-20 rounded-2xl border-4 border-white font-display font-bold text-sm flex flex-col items-center justify-center shadow-xl bg-orange-500 text-white active:scale-95"
+              className="w-16 h-16 rounded-2xl border-2 border-white/60 bg-sky-500/90 text-white font-display font-bold text-xs flex flex-col items-center justify-center shadow-lg active:scale-95"
             >
-              <Crosshair className="w-7 h-7" />
-              <span>Shoot</span>
+              <ArrowUp className="w-6 h-6" />
+              <span>{ridingSkateboard ? 'Ollie' : 'Jump'}</span>
             </button>
-          ) : (
-            !exploreMode && (
+
+            {holdingBall ? (
               <button
                 type="button"
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  setShooting(true);
-                  onShootChange(true);
+                  onShootBall();
                 }}
-                onPointerUp={(e) => {
-                  e.stopPropagation();
-                  setShooting(false);
-                  onShootChange(false);
-                }}
-                onPointerCancel={() => {
-                  setShooting(false);
-                  onShootChange(false);
-                }}
-                className={`w-20 h-20 rounded-2xl border-4 border-white font-display font-bold text-sm flex flex-col items-center justify-center shadow-xl transition-transform ${
-                  shooting ? 'bg-rose-600 scale-95' : 'bg-rose-500'
-                }`}
+                className="w-20 h-20 rounded-2xl border-4 border-white font-display font-bold text-sm flex flex-col items-center justify-center shadow-xl bg-orange-500 text-white active:scale-95"
               >
                 <Crosshair className="w-7 h-7" />
-                <span>Fire</span>
+                <span>Shoot</span>
               </button>
-            )
-          )}
-        </div>
+            ) : (
+              !exploreMode && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setShooting(true);
+                    onShootChange(true);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    setShooting(false);
+                    onShootChange(false);
+                  }}
+                  onPointerCancel={() => {
+                    setShooting(false);
+                    onShootChange(false);
+                  }}
+                  className={`w-20 h-20 rounded-2xl border-4 border-white font-display font-bold text-sm flex flex-col items-center justify-center shadow-xl transition-transform ${
+                    shooting ? 'bg-rose-600 scale-95' : 'bg-rose-500'
+                  }`}
+                >
+                  <Crosshair className="w-7 h-7" />
+                  <span>Fire</span>
+                </button>
+              )
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

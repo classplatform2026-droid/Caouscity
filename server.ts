@@ -31,6 +31,14 @@ import {
   createInitialCityFeaturesState,
   getShopItemCatalog,
   stepCityFeaturesSimulation,
+  COASTER_SEAT_COUNT,
+  COASTER_STATION,
+  TOWER_POS,
+  TOWER_SEAT_COUNT,
+  createInitialRidesState,
+  getCoasterSeatTransform,
+  getTowerSeatTransform,
+  stepRidesSimulation,
 } from './src/shared/gameConfig.ts';
 import type {
   ArcadeGameId,
@@ -39,6 +47,7 @@ import type {
   MatchPhase,
   ParkStateSnapshot,
   PlayerSnapshot,
+  RidesStateSnapshot,
   RoomSettings,
   RoomStatePayload,
   WeaponId,
@@ -95,6 +104,7 @@ interface ServerRoom {
   seatInputs: Record<string, number>;
   city: CityFeaturesStateSnapshot;
   airHockeyInputs: Record<string, { x: number; y: number }>;
+  rides: RidesStateSnapshot;
   teamScores: [number, number];
   winnerId?: string;
   winnerTeam?: 0 | 1;
@@ -255,6 +265,7 @@ function serializeRoom(room: ServerRoom): RoomStatePayload {
     doors: room.doors,
     park: room.park,
     city: room.city,
+    rides: room.rides,
     serverTime: Date.now(),
   };
 }
@@ -319,6 +330,12 @@ function releasePlayerParkClaims(room: ServerRoom, player: ServerPlayer) {
     ah.seat1Name = null;
   }
   delete room.airHockeyInputs[player.id];
+  for (const [sid, pid] of Object.entries(room.rides.coaster.seats)) {
+    if (pid === player.id) delete room.rides.coaster.seats[sid];
+  }
+  for (const [sid, pid] of Object.entries(room.rides.tower.seats)) {
+    if (pid === player.id) delete room.rides.tower.seats[sid];
+  }
 }
 
 function checkPointHitsWorld(
@@ -379,6 +396,7 @@ async function startServer() {
     room.seatInputs = {};
     room.city = createInitialCityFeaturesState();
     room.airHockeyInputs = {};
+    room.rides = createInitialRidesState();
     let idx = 0;
     for (const p of room.players.values()) {
       resetPlayerForMatch(p, room, idx++);
@@ -618,6 +636,7 @@ async function startServer() {
           seatInputs: {},
           city: createInitialCityFeaturesState(),
           airHockeyInputs: {},
+          rides: createInitialRidesState(),
           teamScores: [0, 0],
           lastTickAt: Date.now(),
           autoStartTriggered: false,
@@ -834,6 +853,7 @@ async function startServer() {
       room.seatInputs = {};
       room.city = createInitialCityFeaturesState();
       room.airHockeyInputs = {};
+      room.rides = createInitialRidesState();
       let idx = 0;
       for (const p of room.players.values()) {
         p.ready = false;
@@ -1192,6 +1212,133 @@ async function startServer() {
       }
     });
 
+    socket.on('rides:interact', (payload) => {
+      const link = socketToPlayer.get(socket.id);
+      if (!link) return;
+      const room = rooms.get(link.roomCode);
+      if (!room || room.phase !== 'playing') return;
+      const player = room.players.get(link.playerId);
+      if (!player || !player.alive) return;
+
+      const kind = String(payload?.kind || '');
+      const coaster = room.rides.coaster;
+      const tower = room.rides.tower;
+
+      if (kind === 'coaster_board') {
+        if (coaster.phase !== 'boarding' && coaster.phase !== 'exiting') return;
+        const dist = Math.hypot(player.x - COASTER_STATION.x, player.z - COASTER_STATION.z);
+        if (dist > 6.8 || Math.abs(player.y - COASTER_STATION.y) > 2.8) return;
+        if (Object.values(coaster.seats).includes(player.id)) return;
+
+        let chosenSeat: string | null = null;
+        for (let i = 0; i < COASTER_SEAT_COUNT; i++) {
+          const sid = `coaster-${i}`;
+          if (!coaster.seats[sid]) {
+            chosenSeat = sid;
+            break;
+          }
+        }
+        if (!chosenSeat) return;
+
+        releasePlayerParkClaims(room, player);
+        coaster.seats[chosenSeat] = player.id;
+        if (coaster.phase === 'exiting') {
+          coaster.phase = 'boarding';
+          coaster.exitingRemaining = 0;
+          coaster.boardingRemaining = 4.5;
+        } else if (coaster.boardingRemaining <= 0) {
+          coaster.boardingRemaining = 4.5;
+        }
+        const idx = Number(chosenSeat.split('-')[1]) || 0;
+        const tf = getCoasterSeatTransform(idx, coaster.s);
+        player.x = tf.pos.x;
+        player.y = tf.pos.y;
+        player.z = tf.pos.z;
+        io.to(room.code).emit('rides:sfx', { kind: 'latch', ride: 'coaster', playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'coaster_exit') {
+        if (coaster.phase !== 'boarding' && coaster.phase !== 'exiting') return;
+        let wasSeated = false;
+        for (const [sid, pid] of Object.entries(coaster.seats)) {
+          if (pid === player.id) {
+            delete coaster.seats[sid];
+            wasSeated = true;
+          }
+        }
+        if (!wasSeated) return;
+        player.x = COASTER_STATION.exitX;
+        player.y = COASTER_STATION.exitY;
+        player.z = COASTER_STATION.exitZ;
+        player.vx = 0;
+        player.vy = 0;
+        player.vz = 0;
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'coaster_launch') {
+        if (coaster.phase !== 'boarding') return;
+        if (!Object.values(coaster.seats).includes(player.id)) return;
+        coaster.phase = 'running';
+        coaster.boardingRemaining = 0;
+        coaster.speed = 6.5;
+        io.to(room.code).emit('rides:sfx', { kind: 'coaster_launch', playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'tower_board') {
+        if (tower.phase !== 'boarding' && tower.phase !== 'exiting') return;
+        const dist = Math.hypot(player.x - TOWER_POS.x, player.z - TOWER_POS.z);
+        if (dist > 6.2 || Math.abs(player.y - TOWER_POS.deckY) > 2.8) return;
+        if (Object.values(tower.seats).includes(player.id)) return;
+
+        let chosenSeat: string | null = null;
+        for (let i = 0; i < TOWER_SEAT_COUNT; i++) {
+          const sid = `tower-${i}`;
+          if (!tower.seats[sid]) {
+            chosenSeat = sid;
+            break;
+          }
+        }
+        if (!chosenSeat) return;
+
+        releasePlayerParkClaims(room, player);
+        tower.seats[chosenSeat] = player.id;
+        if (tower.phase === 'exiting') {
+          tower.phase = 'boarding';
+          tower.phaseTimer = 4.5;
+        } else if (tower.phaseTimer <= 0) {
+          tower.phaseTimer = 4.5;
+        }
+        const idx = Number(chosenSeat.split('-')[1]) || 0;
+        const tf = getTowerSeatTransform(idx, tower.height);
+        player.x = tf.pos.x;
+        player.y = tf.pos.y;
+        player.z = tf.pos.z;
+        io.to(room.code).emit('rides:sfx', { kind: 'latch', ride: 'tower', playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'tower_exit') {
+        if (tower.phase !== 'boarding' && tower.phase !== 'exiting') return;
+        let wasSeated = false;
+        for (const [sid, pid] of Object.entries(tower.seats)) {
+          if (pid === player.id) {
+            delete tower.seats[sid];
+            wasSeated = true;
+          }
+        }
+        if (!wasSeated) return;
+        player.x = TOWER_POS.exitX;
+        player.y = TOWER_POS.exitY;
+        player.z = TOWER_POS.exitZ;
+        player.vx = 0;
+        player.vy = 0;
+        player.vz = 0;
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'tower_launch') {
+        if (tower.phase !== 'boarding') return;
+        if (!Object.values(tower.seats).includes(player.id)) return;
+        tower.phase = 'locking';
+        tower.phaseTimer = 0.95;
+        io.to(room.code).emit('rides:sfx', { kind: 'tower_lock', playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      }
+    });
+
     socket.on('door:toggle', (payload) => {
       const link = socketToPlayer.get(socket.id);
       if (!link) return;
@@ -1249,8 +1396,11 @@ async function startServer() {
         return;
       }
 
-      // While seated on a swing/seesaw/bench/picnic table, server keeps player anchored to seat pos
-      const isSeated = Object.values(room.park.seats).includes(player.id);
+      // While seated on a park seat, roller coaster, or drop tower, server keeps player anchored to seat pos
+      const isSeated =
+        Object.values(room.park.seats).includes(player.id) ||
+        Object.values(room.rides.coaster.seats).includes(player.id) ||
+        Object.values(room.rides.tower.seats).includes(player.id);
       if (isSeated) {
         player.yaw = Number.isFinite(yaw) ? yaw : player.yaw;
         player.pitch = Number.isFinite(pitch) ? Math.max(-1.5, Math.min(1.5, pitch)) : player.pitch;
@@ -1692,6 +1842,42 @@ async function startServer() {
             if (wp) wp.coins += 20;
           }
         }
+
+        // Authoritative Extreme Rides Simulation (Mega Roller Coaster & Free Fall Tower)
+        const activeRideIds = new Set<string>();
+        for (const p of room.players.values()) {
+          if (p.alive) activeRideIds.add(p.id);
+        }
+        const rideEvents = stepRidesSimulation(room.rides, dt, activeRideIds);
+        for (const [sid, pid] of Object.entries(room.rides.coaster.seats)) {
+          const sp = room.players.get(pid);
+          if (sp && sp.alive) {
+            const idx = Number(sid.split('-')[1]) || 0;
+            const tf = getCoasterSeatTransform(idx, room.rides.coaster.s);
+            sp.x = tf.pos.x;
+            sp.y = tf.pos.y;
+            sp.z = tf.pos.z;
+          }
+        }
+        for (const [sid, pid] of Object.entries(room.rides.tower.seats)) {
+          const sp = room.players.get(pid);
+          if (sp && sp.alive) {
+            const idx = Number(sid.split('-')[1]) || 0;
+            const tf = getTowerSeatTransform(idx, room.rides.tower.height);
+            sp.x = tf.pos.x;
+            sp.y = tf.pos.y;
+            sp.z = tf.pos.z;
+          }
+        }
+        if (rideEvents.coasterLaunched) io.to(room.code).emit('rides:sfx', { kind: 'coaster_launch' });
+        if (rideEvents.coasterBraked) io.to(room.code).emit('rides:sfx', { kind: 'coaster_brake' });
+        if (rideEvents.coasterFinished) io.to(room.code).emit('rides:sfx', { kind: 'coaster_finish' });
+        if (rideEvents.towerLocked) io.to(room.code).emit('rides:sfx', { kind: 'tower_lock' });
+        if (rideEvents.towerAscending) io.to(room.code).emit('rides:sfx', { kind: 'tower_ascend' });
+        if (rideEvents.towerTopPause) io.to(room.code).emit('rides:sfx', { kind: 'tower_top' });
+        if (rideEvents.towerDrop) io.to(room.code).emit('rides:sfx', { kind: 'tower_drop' });
+        if (rideEvents.towerBraked) io.to(room.code).emit('rides:sfx', { kind: 'tower_brake' });
+        if (rideEvents.towerFinished) io.to(room.code).emit('rides:sfx', { kind: 'tower_finish' });
       }
 
       io.to(room.code).emit('room:state', serializeRoom(room));

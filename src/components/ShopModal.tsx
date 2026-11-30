@@ -60,8 +60,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 sm:p-5">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 border-2 border-amber-400/70 shadow-2xl p-4 sm:p-6 text-white">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-2 sm:p-5">
+      <div className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto touch-pan-y rounded-2xl bg-slate-900 border-2 border-amber-400/70 shadow-2xl p-4 sm:p-6 text-white">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3 mb-4">
           <div className="flex items-center gap-2.5">

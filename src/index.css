@@ -17,6 +17,12 @@
     -webkit-tap-highlight-color: transparent;
     font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   }
+
+  input,
+  textarea {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
 .font-display {

@@ -1411,7 +1411,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/82 p-2 sm:p-4">
-      <div className="w-full max-w-2xl max-h-[95vh] overflow-y-auto rounded-2xl bg-slate-900 border-2 border-sky-400/70 shadow-2xl p-3 sm:p-5 text-white">
+      <div className="w-full max-w-2xl max-h-[94dvh] overflow-y-auto touch-pan-y rounded-2xl bg-slate-900 border-2 border-sky-400/70 shadow-2xl p-3 sm:p-5 text-white">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-white/10">
           <div className="flex items-center gap-2.5">
@@ -1643,7 +1643,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
-            className="w-full max-w-[400px] aspect-square rounded-xl border-2 border-white/20 bg-slate-950 touch-none cursor-crosshair"
+            className="w-full max-w-[min(400px,56dvh)] aspect-square rounded-xl border-2 border-white/20 bg-slate-950 touch-none cursor-crosshair"
           />
 
           {gameOverTitle && (

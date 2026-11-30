@@ -137,14 +137,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
       {/* Left Virtual Movement Joystick */}
       <div
-        className="absolute bottom-6 left-6 w-32 h-32 rounded-full border-2 border-white/30 bg-slate-950/45 flex items-center justify-center pointer-events-auto touch-none"
+        className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-[max(1rem,env(safe-area-inset-left))] sm:bottom-6 sm:left-6 w-28 h-28 sm:w-32 sm:h-32 rounded-full border-2 border-white/30 bg-slate-950/45 flex items-center justify-center pointer-events-auto touch-none"
         onPointerDown={handleJoyDown}
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
       >
         <div
-          className="w-14 h-14 rounded-full bg-amber-400 border-2 border-white shadow-lg transition-transform duration-75"
+          className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-amber-400 border-2 border-white shadow-lg transition-transform duration-75"
           style={{
             transform: `translate(${knob.x}px, ${knob.y}px) scale(${knob.active ? 1.08 : 1})`,
           }}
@@ -152,8 +152,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       </div>
 
       {/* Right Action Cluster */}
-      <div className="absolute bottom-5 right-5 flex flex-col items-end gap-3 pointer-events-none">
-        <div className="flex items-center gap-2.5 pointer-events-auto">
+      <div className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] sm:bottom-5 sm:right-5 max-w-[60vw] flex flex-col items-end gap-2 sm:gap-3 pointer-events-none">
+        <div className="flex flex-wrap justify-end items-center gap-1.5 sm:gap-2.5 pointer-events-auto">
           <button
             type="button"
             onPointerDown={(e) => {
@@ -272,16 +272,16 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </div>
 
         {!isRiding && (
-          <div className="flex items-end gap-3 pointer-events-auto">
+          <div className="flex items-end gap-2 sm:gap-3 pointer-events-auto">
             <button
               type="button"
               onPointerDown={(e) => {
                 e.stopPropagation();
                 onJump();
               }}
-              className="w-16 h-16 rounded-2xl border-2 border-white/60 bg-sky-500/90 text-white font-display font-bold text-xs flex flex-col items-center justify-center shadow-lg active:scale-95"
+              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-white/60 bg-sky-500/90 text-white font-display font-bold text-xs flex flex-col items-center justify-center shadow-lg active:scale-95"
             >
-              <ArrowUp className="w-6 h-6" />
+              <ArrowUp className="w-5 h-5 sm:w-6 sm:h-6" />
               <span>{ridingSkateboard ? 'Ollie' : 'Jump'}</span>
             </button>
 
@@ -292,9 +292,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   e.stopPropagation();
                   onShootBall();
                 }}
-                className="w-20 h-20 rounded-2xl border-4 border-white font-display font-bold text-sm flex flex-col items-center justify-center shadow-xl bg-orange-500 text-white active:scale-95"
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-4 border-white font-display font-bold text-xs sm:text-sm flex flex-col items-center justify-center shadow-xl bg-orange-500 text-white active:scale-95"
               >
-                <Crosshair className="w-7 h-7" />
+                <Crosshair className="w-6 h-6 sm:w-7 sm:h-7" />
                 <span>Shoot</span>
               </button>
             ) : (
@@ -316,11 +316,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                     setShooting(false);
                     onShootChange(false);
                   }}
-                  className={`w-20 h-20 rounded-2xl border-4 border-white font-display font-bold text-sm flex flex-col items-center justify-center shadow-xl transition-transform ${
+                  className={`w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-4 border-white font-display font-bold text-xs sm:text-sm flex flex-col items-center justify-center shadow-xl transition-transform ${
                     shooting ? 'bg-rose-600 scale-95' : 'bg-rose-500'
                   }`}
                 >
-                  <Crosshair className="w-7 h-7" />
+                  <Crosshair className="w-6 h-6 sm:w-7 sm:h-7" />
                   <span>Fire</span>
                 </button>
               )

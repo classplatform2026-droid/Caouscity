@@ -58,13 +58,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onOpenSettings,
 }) => {
   return (
-    <div className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-8 pointer-events-none">
+    <div className="fixed inset-0 z-20 flex flex-col justify-between gap-2 overflow-y-auto touch-pan-y pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-5 lg:p-8 pointer-events-none">
       {/* Top Utility Actions */}
-      <div className="flex items-center justify-end gap-2 pointer-events-auto">
+      <div className="flex items-center justify-end gap-2 shrink-0 pointer-events-auto">
         <button
           type="button"
           onClick={onOpenHowTo}
-          className="h-10 px-3.5 rounded-xl bg-slate-950/85 border border-white/20 text-sm font-semibold text-white hover:bg-slate-900 flex items-center gap-2 shadow-lg"
+          className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl bg-slate-950/85 border border-white/20 text-xs sm:text-sm font-semibold text-white hover:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shadow-lg"
         >
           <HelpCircle className="w-4 h-4 text-sky-400" />
           <span>How to Play</span>
@@ -72,18 +72,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="h-10 px-3.5 rounded-xl bg-slate-950/85 border border-white/20 text-sm font-semibold text-white hover:bg-slate-900 flex items-center gap-2 shadow-lg"
+          className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl bg-slate-950/85 border border-white/20 text-xs sm:text-sm font-semibold text-white hover:bg-slate-900 flex items-center gap-1.5 sm:gap-2 shadow-lg"
         >
           <Settings className="w-4 h-4 text-amber-400" />
           <span>Settings</span>
         </button>
       </div>
 
-      {/* Main Title & Action Card */}
-      <div className="my-auto flex flex-col items-start max-w-md w-full pointer-events-auto">
+      {/* Main Title & Action Card (side-by-side on mobile landscape / compact screens, stacked on portrait & desktop) */}
+      <div className="my-auto w-full flex flex-col sm:flex-row sm:items-center sm:justify-between lg:flex-col lg:items-start gap-3 sm:gap-4 pointer-events-none">
         {/* Bespoke Inline SVG Title Lockup */}
-        <div className="mb-4">
-          <svg viewBox="0 0 420 94" className="w-72 sm:w-96 h-auto drop-shadow-[0_6px_14px_rgba(15,23,42,0.7)]" aria-label="CHAOS ARENA">
+        <div className="flex flex-col items-start shrink-0 pointer-events-auto">
+          <svg
+            viewBox="0 0 420 94"
+            className="w-52 sm:w-64 lg:w-96 h-auto drop-shadow-[0_6px_14px_rgba(15,23,42,0.7)]"
+            aria-label="CHAOS ARENA"
+          >
             <defs>
               <linearGradient id="chaosGrad" x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor="#FACC15" />
@@ -105,14 +109,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               CHAOS ARENA
             </text>
           </svg>
-          <p className="mt-1.5 text-sm font-semibold text-slate-900 bg-amber-300/95 px-3 py-1 rounded-lg w-fit shadow">
+          <p className="mt-1 text-xs sm:text-sm font-semibold text-slate-900 bg-amber-300/95 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-lg w-fit shadow">
             8-Player Low-Poly Party FPS · Chaos City
           </p>
         </div>
 
-        <div className="w-full rounded-2xl bg-slate-950/90 border-2 border-white/20 p-5 shadow-2xl space-y-3.5">
+        <div className="w-full max-w-md sm:max-w-[360px] lg:max-w-md rounded-2xl bg-slate-950/90 border-2 border-white/20 p-3.5 sm:p-4 lg:p-5 shadow-2xl space-y-2.5 lg:space-y-3.5 pointer-events-auto">
           <div>
-            <label htmlFor="player-name" className="block text-xs font-bold text-slate-300 mb-1">
+            <label htmlFor="player-name" className="block text-[11px] sm:text-xs font-bold text-slate-300 mb-1">
               Nickname
             </label>
             <input
@@ -122,12 +126,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               value={playerName}
               onChange={(e) => onChangeName(e.target.value)}
               placeholder="Enter your name..."
-              className="w-full h-11 px-3.5 rounded-xl bg-slate-900 border border-white/20 text-white font-semibold focus:outline-none focus:border-amber-400"
+              className="w-full h-9 sm:h-10 lg:h-11 px-3 rounded-xl bg-slate-900 border border-white/20 text-white text-sm font-semibold focus:outline-none focus:border-amber-400"
             />
           </div>
 
           {errorMsg && (
-            <div className="px-3 py-2 rounded-lg bg-rose-500/20 border border-rose-400/50 text-xs font-semibold text-rose-200">
+            <div className="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-400/50 text-xs font-semibold text-rose-200">
               {errorMsg}
             </div>
           )}
@@ -136,36 +140,36 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             type="button"
             disabled={connecting}
             onClick={onPlayOnline}
-            className="w-full h-12 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-display font-bold text-lg flex items-center justify-center gap-2 shadow-lg transition-colors"
+            className="w-full h-10 sm:h-11 lg:h-12 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-display font-bold text-base lg:text-lg flex items-center justify-center gap-2 shadow-lg transition-colors"
           >
-            <Play className="w-5 h-5 fill-current" />
+            <Play className="w-4 h-4 lg:w-5 lg:h-5 fill-current" />
             <span>{connecting ? 'Connecting...' : 'Play Online'}</span>
           </button>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             <button
               type="button"
               disabled={connecting}
               onClick={onCreateRoom}
-              className="h-11 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-1"
+              className="h-9 sm:h-10 lg:h-11 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-1"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Create</span>
             </button>
 
             <button
               type="button"
               onClick={onStartPractice}
-              className="h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-1"
+              className="h-9 sm:h-10 lg:h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-1"
             >
-              <Target className="w-4 h-4" />
+              <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Range</span>
             </button>
 
             <button
               type="button"
               onClick={onStartExplore}
-              className="h-11 rounded-xl bg-violet-400 hover:bg-violet-300 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-1"
+              className="h-9 sm:h-10 lg:h-11 rounded-xl bg-violet-400 hover:bg-violet-300 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-1"
             >
               <span>Explore City</span>
             </button>
@@ -177,24 +181,24 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               maxLength={5}
               value={joinCodeInput}
               onChange={(e) => onChangeJoinCode(e.target.value.toUpperCase())}
-              placeholder="Room Code (e.g. AB12C)"
-              className="flex-1 h-11 px-3 rounded-xl bg-slate-900 border border-white/20 text-white font-mono-nums uppercase font-bold text-sm focus:outline-none focus:border-sky-400"
+              placeholder="Room Code"
+              className="flex-1 min-w-0 h-9 sm:h-10 lg:h-11 px-3 rounded-xl bg-slate-900 border border-white/20 text-white font-mono-nums uppercase font-bold text-xs sm:text-sm focus:outline-none focus:border-sky-400"
             />
             <button
               type="button"
               disabled={connecting || joinCodeInput.trim().length < 4}
               onClick={onJoinRoom}
-              className="h-11 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-45 text-white font-bold text-sm flex items-center gap-1.5"
+              className="h-9 sm:h-10 lg:h-11 px-3 sm:px-4 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-45 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 shrink-0"
             >
-              <Users className="w-4 h-4" />
+              <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Join Room</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Flat Control Hint Line */}
-      <div className="text-xs font-semibold text-white bg-slate-950/80 border border-white/15 px-3.5 py-1.5 rounded-lg w-fit">
+      {/* Flat Control Hint Line (hidden on short mobile landscape so it never crowds buttons) */}
+      <div className="hidden lg:block text-xs font-semibold text-white bg-slate-950/80 border border-white/15 px-3.5 py-1.5 rounded-lg w-fit shrink-0">
         WASD Move · Mouse Aim · Click Shoot · Space Jump · R Reload · 1-4 Weapons · Mobile Touch Ready
       </div>
     </div>
@@ -234,8 +238,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center p-3 sm:p-6 bg-slate-950/65 overflow-y-auto">
-      <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border-2 border-white/20 p-5 sm:p-6 shadow-2xl space-y-5">
+    <div className="fixed inset-0 z-20 flex justify-center p-3 sm:p-6 bg-slate-950/65 overflow-y-auto touch-pan-y">
+      <div className="my-auto w-full max-w-3xl rounded-2xl bg-slate-900 border-2 border-white/20 p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -413,8 +417,8 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   const winner = room.players.find((p) => p.id === room.winnerId) || sorted[0];
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center p-4 bg-slate-950/75">
-      <div className="w-full max-w-xl rounded-2xl bg-slate-900 border-2 border-amber-400/50 p-6 shadow-2xl space-y-5">
+    <div className="fixed inset-0 z-20 flex justify-center p-3 sm:p-4 bg-slate-950/75 overflow-y-auto touch-pan-y">
+      <div className="my-auto w-full max-w-xl rounded-2xl bg-slate-900 border-2 border-amber-400/50 p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5">
         <div className="text-center">
           <Trophy className="w-12 h-12 text-amber-400 mx-auto mb-2" />
           <div className="text-xs font-bold uppercase tracking-widest text-amber-300">Match Complete</div>
@@ -485,8 +489,8 @@ interface HowToPlayModalProps {
 export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose }) => {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75">
-      <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border-2 border-white/20 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
+      <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border-2 border-white/20 p-4 sm:p-6 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto touch-pan-y">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-2xl font-bold text-white">How to Play CHAOS ARENA</h2>
           <button
@@ -575,8 +579,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75">
-      <div className="w-full max-w-md rounded-2xl bg-slate-900 border-2 border-white/20 p-6 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75">
+      <div className="w-full max-w-md rounded-2xl bg-slate-900 border-2 border-white/20 p-4 sm:p-6 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto touch-pan-y">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-2xl font-bold text-white">Settings</h2>
           <button

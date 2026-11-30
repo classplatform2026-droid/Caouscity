@@ -86,23 +86,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* Top Bar Cluster */}
-      <div className="absolute top-3 left-3 right-3 flex items-start justify-between gap-3">
+      <div className="absolute top-[max(0.5rem,env(safe-area-inset-top))] left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] sm:top-3 sm:left-3 sm:right-3 flex items-start justify-between gap-1.5 sm:gap-3">
         {/* Top-Left: Quick Actions + Kill Feed */}
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-2 pointer-events-auto">
+        <div className="flex flex-col gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
             <button
               type="button"
               onClick={onLeaveMatch}
-              className="h-9 px-3 rounded-lg bg-slate-900/85 border border-white/20 text-xs font-semibold text-white hover:bg-slate-800 flex items-center gap-1.5"
+              className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg bg-slate-900/85 border border-white/20 text-[11px] sm:text-xs font-semibold text-white hover:bg-slate-800 flex items-center gap-1 sm:gap-1.5"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Leave</span>
+              <span className="hidden xs:inline sm:inline">Leave</span>
             </button>
 
             <button
               type="button"
               onClick={onToggleMute}
-              className="w-9 h-9 rounded-lg bg-slate-900/85 border border-white/20 text-white hover:bg-slate-800 flex items-center justify-center"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-slate-900/85 border border-white/20 text-white hover:bg-slate-800 flex items-center justify-center"
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
             >
               {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
@@ -112,10 +112,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={onToggleScoreboard}
-                className="h-9 px-3 rounded-lg bg-slate-900/85 border border-white/20 text-xs font-semibold text-white hover:bg-slate-800 flex items-center gap-1.5"
+                className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg bg-slate-900/85 border border-white/20 text-[11px] sm:text-xs font-semibold text-white hover:bg-slate-800 flex items-center gap-1 sm:gap-1.5"
               >
                 <Trophy className="w-3.5 h-3.5 text-amber-400" />
-                <span>Scores</span>
+                <span className="hidden sm:inline">Scores</span>
               </button>
             )}
           </div>
@@ -126,12 +126,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {killFeed.slice(0, 3).map((item) => (
                 <div
                   key={item.id}
-                  className="px-2.5 py-1 rounded-md bg-slate-950/75 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 w-fit"
+                  className="px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md bg-slate-950/75 border border-white/10 text-[10px] sm:text-xs font-medium text-white flex items-center gap-1 sm:gap-1.5 w-fit"
                 >
                   <span className="font-bold text-amber-300">{item.killerName}</span>
                   <span className="text-slate-400">ko&apos;d</span>
                   <span className="font-bold text-rose-300">{item.victimName}</span>
-                  <span className="text-slate-400">· {item.weapon}</span>
+                  <span className="text-slate-400 hidden sm:inline">· {item.weapon}</span>
                 </div>
               ))}
             </div>
@@ -139,25 +139,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Top-Center: Match Timer, District Landmark & Score Summary */}
-        <div className="flex flex-col items-center gap-1">
-          <div className="px-4 py-1.5 rounded-xl bg-slate-950/85 border border-white/20 flex items-center gap-3 shadow-lg">
+        <div className="flex flex-col items-center gap-1 min-w-0">
+          <div className="px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl bg-slate-950/85 border border-white/20 flex items-center gap-1.5 sm:gap-3 shadow-lg max-w-full">
             {mode === 'explore' ? (
               <>
-                <span className="text-xs font-bold text-emerald-300">Explore Chaos City</span>
-                <span className="text-slate-500">·</span>
-                <span className="text-xs font-bold text-white">{hud.districtName}</span>
+                <span className="text-[11px] sm:text-xs font-bold text-emerald-300 hidden sm:inline">Explore Chaos City</span>
+                <span className="text-slate-500 hidden sm:inline">·</span>
+                <span className="text-[11px] sm:text-xs font-bold text-white truncate">{hud.districtName}</span>
               </>
             ) : mode === 'practice' ? (
               <>
-                <span className="text-xs font-bold text-amber-300">Target Range</span>
-                <span className="text-slate-500">·</span>
-                <span className="font-mono-nums text-base font-bold text-white">Hits: {hud.practiceScore}</span>
+                <span className="text-[11px] sm:text-xs font-bold text-amber-300 hidden sm:inline">Target Range</span>
+                <span className="text-slate-500 hidden sm:inline">·</span>
+                <span className="font-mono-nums text-xs sm:text-base font-bold text-white">Hits: {hud.practiceScore}</span>
               </>
             ) : (
               <>
-                <span className="text-xs font-bold text-sky-300">{GAME_MODES[gameMode].name}</span>
-                <span className="text-slate-500">·</span>
-                <span className="font-mono-nums text-lg font-bold text-white">{formatClock(timeRemaining)}</span>
+                <span className="text-[11px] sm:text-xs font-bold text-sky-300 hidden sm:inline">{GAME_MODES[gameMode].name}</span>
+                <span className="text-slate-500 hidden sm:inline">·</span>
+                <span className="font-mono-nums text-sm sm:text-lg font-bold text-white">{formatClock(timeRemaining)}</span>
                 {roomCode && (
                   <>
                     <span className="text-slate-500 hidden sm:inline">·</span>
@@ -169,13 +169,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
 
           {mode !== 'explore' && (
-            <div className="px-2.5 py-0.5 rounded-md bg-slate-950/75 border border-white/10 text-[11px] font-semibold text-slate-200">
+            <div className="px-2 sm:px-2.5 py-0.5 rounded-md bg-slate-950/75 border border-white/10 text-[10px] sm:text-[11px] font-semibold text-slate-200 truncate max-w-[150px] sm:max-w-none">
               {hud.districtName}
             </div>
           )}
 
           {mode === 'multiplayer' && gameMode === 'team' && (
-            <div className="flex items-center gap-2 text-xs font-bold bg-slate-950/80 px-3 py-1 rounded-lg border border-white/15">
+            <div className="flex items-center gap-2 text-[11px] sm:text-xs font-bold bg-slate-950/80 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-lg border border-white/15">
               <span className="text-rose-400 tabular-nums">Coral {teamScores[0]}</span>
               <span className="text-slate-500">vs</span>
               <span className="text-sky-400 tabular-nums">Sky {teamScores[1]}</span>
@@ -184,23 +184,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Top-Right: Local Kill Counter / Park Score & Chaos Coins */}
-        <div className="flex items-center gap-2">
-          <div className="px-2.5 py-1.5 rounded-xl bg-slate-950/85 border border-amber-400/40 flex items-center gap-1.5 text-xs font-bold text-amber-300">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl bg-slate-950/85 border border-amber-400/40 flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-bold text-amber-300">
             <Coins className="w-3.5 h-3.5" />
             <span className="tabular-nums">{hud.coins}</span>
           </div>
-          <div className="px-3 py-1.5 rounded-xl bg-slate-950/85 border border-white/20 text-right">
+          <div className="px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-slate-950/85 border border-white/20 text-right">
             {mode === 'explore' ? (
-              <div className="text-xs font-semibold text-emerald-300">
-                Free Roam · E Interact{hud.hoopScore > 0 ? ` · Hoops ${hud.hoopScore}` : ''}
+              <div className="text-[11px] sm:text-xs font-semibold text-emerald-300">
+                <span className="sm:hidden">{hud.hoopScore > 0 ? `Hoops ${hud.hoopScore}` : 'Roam'}</span>
+                <span className="hidden sm:inline">Free Roam · E Interact{hud.hoopScore > 0 ? ` · Hoops ${hud.hoopScore}` : ''}</span>
               </div>
             ) : mode === 'practice' ? (
-              <div className="text-xs font-semibold text-slate-300">All 4 Weapons Ready</div>
+              <div className="text-[11px] sm:text-xs font-semibold text-slate-300">
+                <span className="sm:hidden">4 Guns</span>
+                <span className="hidden sm:inline">All 4 Weapons Ready</span>
+              </div>
             ) : (
-              <div className="flex items-center gap-2 text-xs font-bold">
+              <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-bold">
                 <span className="text-amber-300 tabular-nums">KO {localPlayer?.kills ?? 0}</span>
                 <span className="text-slate-500">/</span>
-                <span className="text-slate-300 tabular-nums">Deaths {localPlayer?.deaths ?? 0}</span>
+                <span className="text-slate-300 tabular-nums">D {localPlayer?.deaths ?? 0}</span>
               </div>
             )}
           </div>
@@ -228,7 +232,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Unified Context Interaction Prompt (Doors, Park Rides, Ball, Vending, Seats) */}
       {phase === 'playing' && hud.alive && hud.interactPrompt && (
-        <div className="absolute bottom-28 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-slate-950/90 border border-amber-400/60 text-xs font-bold text-amber-300 shadow-lg whitespace-nowrap">
+        <div className="absolute bottom-24 sm:bottom-28 left-1/2 -translate-x-1/2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-slate-950/90 border border-amber-400/60 text-[11px] sm:text-xs font-bold text-amber-300 shadow-lg whitespace-nowrap max-w-[92vw] truncate">
           {isTouchLayout && hud.interactActionLabel
             ? hud.interactPrompt.replace(/^Press E to /i, `Tap ${hud.interactActionLabel} to `)
             : hud.interactPrompt}
@@ -332,9 +336,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Bottom-Left Health & Buffs */}
       {mode !== 'explore' && (
-        <div className={`absolute ${isTouchLayout ? 'bottom-44 left-4' : 'bottom-5 left-5'} flex flex-col gap-1.5`}>
+        <div
+          className={`absolute ${
+            isTouchLayout
+              ? 'bottom-36 sm:bottom-40 left-[max(0.75rem,env(safe-area-inset-left))]'
+              : 'bottom-5 left-5'
+          } flex flex-col gap-1.5`}
+        >
           {(hud.soaked || hud.sodaBoost || hud.jumpBoost || hud.stuckPlungers > 0) && (
-            <div className="flex items-center gap-2 text-xs font-bold">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs font-bold">
               {hud.sodaBoost && <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950">Speed Boost!</span>}
               {hud.jumpBoost && <span className="px-2 py-0.5 rounded bg-orange-400 text-slate-950">High Jump!</span>}
               {hud.soaked && <span className="px-2 py-0.5 rounded bg-sky-500 text-slate-950">Soaked!</span>}
@@ -343,7 +353,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               )}
             </div>
           )}
-          <div className="w-48 sm:w-56 p-2.5 rounded-xl bg-slate-950/85 border border-white/20 shadow-lg">
+          <div className="w-40 sm:w-56 p-2 sm:p-2.5 rounded-xl bg-slate-950/85 border border-white/20 shadow-lg">
             <div className="flex items-center justify-between text-xs font-bold mb-1">
               <span className="text-slate-300">Health</span>
               <span className="font-mono-nums text-white">{Math.ceil(hud.health)} / {hud.maxHealth}</span>

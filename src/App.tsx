@@ -570,7 +570,7 @@ export default function App() {
     (screen === 'room' && (roomState?.phase === 'playing' || roomState?.phase === 'countdown'));
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#101828]">
+    <div className="relative w-screen h-dvh overflow-hidden bg-[#101828]">
       {/* Dedicated WebGL Container (isolated from React state re-renders) */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 

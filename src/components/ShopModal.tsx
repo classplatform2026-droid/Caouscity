@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Coins, Cookie, CupSoda, Heart, ShoppingBag, Sparkles, X } from 'lucide-react';
 import { SHOP_CATALOG, ShopCatalogItem, getShopItemCatalog } from '../shared/gameConfig';
 
@@ -26,21 +26,23 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onClose,
 }) => {
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) {
-      setFeedback(null);
+      setFeedback((prev) => (prev ? null : prev));
       return;
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

@@ -121,6 +121,28 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const arcadeStateRef = useRef<ArcadeStateSnapshot>(arcadeState);
   arcadeStateRef.current = arcadeState;
+  const callbacksRef = useRef({
+    onSelectGame,
+    onSubmitScore,
+    onAirHockeyInput,
+    onAirHockeyReset,
+    onHoopsStart,
+    onHoopsShot,
+    onMoleStart,
+    onMoleWhack,
+    onClose,
+  });
+  callbacksRef.current = {
+    onSelectGame,
+    onSubmitScore,
+    onAirHockeyInput,
+    onAirHockeyReset,
+    onHoopsStart,
+    onHoopsShot,
+    onMoleStart,
+    onMoleWhack,
+    onClose,
+  };
   const keysRef = useRef<Record<string, boolean>>({});
   const touchFlagsRef = useRef({
     left: false,
@@ -129,16 +151,22 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
     down: false,
     shoot: false,
   });
+  const wasOpenRef = useRef(false);
+  const syncedGameRef = useRef<ArcadeGameId>(initialGame);
 
-  // Update personal best helper
+  // Update personal best helper (bails out cleanly when not beaten)
   const recordPb = useCallback((gameId: ArcadeGameId, score: number) => {
     if (score <= 0) return;
-    setPersonalBests(savePersonalBest(gameId, score));
+    setPersonalBests((prev) => {
+      if (score <= prev[gameId]) return prev;
+      return savePersonalBest(gameId, score);
+    });
   }, []);
 
-  // Sync when modal opens with chosen cabinet
+  // Sync only when modal opens or external cabinet changes
   useEffect(() => {
-    if (open) {
+    if (open && (!wasOpenRef.current || syncedGameRef.current !== initialGame)) {
+      syncedGameRef.current = initialGame;
       setActiveGame(initialGame);
       setGameOverTitle(null);
       setGameOverDetail(null);
@@ -146,6 +174,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
       setLocalMoleStarted(false);
       setRoundKey((k) => k + 1);
     }
+    wasOpenRef.current = open;
   }, [open, initialGame]);
 
   // Escape closes modal
@@ -155,7 +184,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
       keysRef.current[e.code] = true;
       if (e.code === 'Escape') {
         e.preventDefault();
-        onClose();
+        callbacksRef.current.onClose();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -168,9 +197,10 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       keysRef.current = {};
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const switchTab = (g: ArcadeGameId) => {
+    syncedGameRef.current = g;
     setActiveGame(g);
     setGameOverTitle(null);
     setGameOverDetail(null);
@@ -179,7 +209,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
     setLocalHoopsStarted(false);
     setLocalMoleStarted(false);
     setRoundKey((k) => k + 1);
-    onSelectGame(g);
+    callbacksRef.current.onSelectGame(g);
     sound.playArcadeCoin();
   };
 
@@ -257,6 +287,8 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
     let prevVy = 0;
     let goalFlash = 0;
     let goalText = '';
+    let lastHudScore = -1;
+    let lastHudSub = '';
 
     const stepAh = (now: number) => {
       const dt = Math.min(0.04, (now - lastT) / 1000);
@@ -287,7 +319,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
             : Math.max(0.16, Math.min(1.32, curY + worldDy * 2.5 * dt));
           if (now - lastInputSentAtRef.current > 24) {
             lastInputSentAtRef.current = now;
-            onAirHockeyInput(nx, ny);
+            callbacksRef.current.onAirHockeyInput(nx, ny);
           }
         }
       } else {
@@ -329,7 +361,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
         reportedWin = true;
         const myScore = amSeat1 ? state.score1 : state.score0;
         if (!isMultiplayer && state.winner === 'You') {
-          onSubmitScore('airhockey', state.score0);
+          callbacksRef.current.onSubmitScore('airhockey', state.score0);
           recordPb('airhockey', state.score0);
         } else if (isMultiplayer && (amSeat0 || amSeat1)) {
           recordPb('airhockey', myScore);
@@ -342,8 +374,16 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
         setGameOverDetail(null);
       }
 
-      setHudScore(amSeat1 ? state.score1 : state.score0);
-      setHudSub(`${state.seat0Name || 'Open'} ${state.score0} - ${state.score1} ${state.seat1Name || 'Neon AI'}`);
+      const nextHudScore = amSeat1 ? state.score1 : state.score0;
+      const nextHudSub = `${state.seat0Name || 'Open'} ${state.score0} - ${state.score1} ${state.seat1Name || 'Neon AI'}`;
+      if (nextHudScore !== lastHudScore) {
+        lastHudScore = nextHudScore;
+        setHudScore(nextHudScore);
+      }
+      if (nextHudSub !== lastHudSub) {
+        lastHudSub = nextHudSub;
+        setHudSub(nextHudSub);
+      }
 
       // Render Air Hockey Table
       const W = canvas.width;
@@ -439,7 +479,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
 
     raf = requestAnimationFrame(stepAh);
     return () => cancelAnimationFrame(raf);
-  }, [open, activeGame, roundKey, isMultiplayer, localPlayerId, onAirHockeyInput, onSubmitScore, recordPb]);
+  }, [open, activeGame, roundKey, isMultiplayer, localPlayerId, recordPb]);
 
   // =========================================================================
   // 2. HOOP SHOT PRO (Pick up, Aim, Throw Physics + Rim/Backboard + Ball Return)
@@ -496,6 +536,8 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
     let shotBannerTimer = 0;
     let netSway = 0;
     let backboardFlash = 0;
+    let lastHudScore = -1;
+    let lastHudSub = '';
 
     const getReadyBall = () => balls.find((b) => b.state === 'rack');
 
@@ -536,7 +578,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
           if (localTime <= 0) {
             localEnded = true;
             sound.playArcadeBuzzer();
-            onSubmitScore('hoops', localScore);
+            callbacksRef.current.onSubmitScore('hoops', localScore);
             recordPb('hoops', localScore);
             const acc = localAttempted > 0 ? Math.round((localMade / localAttempted) * 100) : 0;
             setGameOverTitle("Time's Up!");
@@ -674,7 +716,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
             shotBannerTimer = 1.1;
             sound.playSwish();
             if (isMultiplayer && amOwner) {
-              onHoopsShot(true, isSwish);
+              callbacksRef.current.onHoopsShot(true, isSwish);
             }
           }
 
@@ -685,7 +727,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
             b.y = floorAtX - ballR;
             if (!b.scored) {
               localStreak = 0;
-              if (isMultiplayer && amOwner) onHoopsShot(false, false);
+              if (isMultiplayer && amOwner) callbacksRef.current.onHoopsShot(false, false);
             }
             if (Math.abs(b.vy) > 130) {
               b.vy = -Math.abs(b.vy) * 0.42;
@@ -725,8 +767,15 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
       backboardFlash = Math.max(0, backboardFlash - dt * 2.2);
       shotBannerTimer = Math.max(0, shotBannerTimer - dt);
 
-      setHudScore(displayScore);
-      setHudSub(`${Math.ceil(displayTime)}s · Streak ${displayStreak}x`);
+      const nextHudSub = `${Math.ceil(displayTime)}s · Streak ${displayStreak}x`;
+      if (displayScore !== lastHudScore) {
+        lastHudScore = displayScore;
+        setHudScore(displayScore);
+      }
+      if (nextHudSub !== lastHudSub) {
+        lastHudSub = nextHudSub;
+        setHudSub(nextHudSub);
+      }
 
       // Render Basketball Arcade Machine
       ctx.fillStyle = '#090D1A';
@@ -880,7 +929,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
 
     raf = requestAnimationFrame(stepHoops);
     return () => cancelAnimationFrame(raf);
-  }, [open, activeGame, roundKey, isMultiplayer, localPlayerId, localHoopsStarted, onHoopsShot, onSubmitScore, recordPb]);
+  }, [open, activeGame, roundKey, isMultiplayer, localPlayerId, localHoopsStarted, recordPb]);
 
   // =========================================================================
   // 3. WHACK-A-MOLE MANIA (3x3 Grid, Escalating Difficulty, Touch & Keyboard)
@@ -928,7 +977,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
             moleFeedbackRef.current.push({ holeIdx, text: 'MISS', color: '#94A3B8', ttl: 0.45 });
           }
         }
-        onMoleWhack(holeIdx);
+        callbacksRef.current.onMoleWhack(holeIdx);
       } else {
         const wm = localMoleRef.current;
         if (!wm.active || wm.finished) return;
@@ -964,7 +1013,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
         }
       }
     },
-    [isMultiplayer, localPlayerId, onMoleWhack]
+    [isMultiplayer, localPlayerId]
   );
 
   // Keyboard bindings 1-9 & QWE/ASD/ZXC for Whack-a-Mole
@@ -1014,6 +1063,8 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
     let reportedLocalEnd = false;
     let reportedMpEnd = false;
     const prevKinds = Array(9).fill('empty');
+    let lastHudScore = -1;
+    let lastHudSub = '';
 
     const stepMole = (now: number) => {
       const dt = Math.min(0.04, (now - lastT) / 1000);
@@ -1040,7 +1091,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
           if (ended && !reportedLocalEnd) {
             reportedLocalEnd = true;
             sound.playArcadeBuzzer();
-            onSubmitScore('whackamole', wm.score);
+            callbacksRef.current.onSubmitScore('whackamole', wm.score);
             recordPb('whackamole', wm.score);
             const total = wm.hits + wm.misses;
             const acc = total > 0 ? Math.round((wm.hits / total) * 100) : 0;
@@ -1059,8 +1110,15 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
         prevKinds[i] = k;
       }
 
-      setHudScore(wm.score);
-      setHudSub(`${Math.ceil(wm.timeRemaining)}s · Lv ${wm.level} · Combo ${wm.combo}x`);
+      const nextHudSub = `${Math.ceil(wm.timeRemaining)}s · Lv ${wm.level} · Combo ${wm.combo}x`;
+      if (wm.score !== lastHudScore) {
+        lastHudScore = wm.score;
+        setHudScore(wm.score);
+      }
+      if (nextHudSub !== lastHudSub) {
+        lastHudSub = nextHudSub;
+        setHudSub(nextHudSub);
+      }
 
       // Render Whack-a-Mole 3x3 Arcade Deck
       const W = canvas.width;
@@ -1211,7 +1269,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({
 
     raf = requestAnimationFrame(stepMole);
     return () => cancelAnimationFrame(raf);
-  }, [open, activeGame, roundKey, isMultiplayer, localPlayerId, localMoleStarted, onSubmitScore, recordPb]);
+  }, [open, activeGame, roundKey, isMultiplayer, localPlayerId, localMoleStarted, recordPb]);
 
   const machine = useMemo(() => ARCADE_MACHINES.find((m) => m.id === activeGame)!, [activeGame]);
   const highScore = arcadeState.highScores[activeGame];

@@ -85,6 +85,8 @@ const DEFAULT_HUD: LocalHudSnapshot = {
   rideCanExit: false,
 };
 
+const FALLBACK_ARCADE_STATE = createInitialCityFeaturesState().arcade;
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<ChaosEngine | null>(null);
@@ -93,6 +95,8 @@ export default function App() {
   const prevCountdownRef = useRef<number>(0);
 
   const [screen, setScreen] = useState<'menu' | 'room' | 'practice' | 'explore'>('menu');
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
   const [playerName, setPlayerName] = useState<string>(() => {
     try {
       return localStorage.getItem('chaos_arena_name') || 'Brawler';
@@ -467,12 +471,76 @@ export default function App() {
     engineRef.current?.setModeMenu();
   };
 
-  const handleCloseArcade = () => {
+  const handleCloseArcade = useCallback(() => {
     setArcadeGame(null);
-    if (screen === 'room') {
+    if (screenRef.current === 'room') {
       socketRef.current?.emit('city:interact', { kind: 'arcade_leave' });
     }
-  };
+  }, []);
+
+  const handleCloseShop = useCallback(() => {
+    setShopOpen(false);
+  }, []);
+
+  const handleBuyShopItem = useCallback((catalogId: string) => {
+    return engineRef.current?.purchaseShopItem(catalogId) ?? { ok: false, msg: 'Unavailable' };
+  }, []);
+
+  const handleUseHeldItem = useCallback(() => {
+    engineRef.current?.useHeldItem();
+  }, []);
+
+  const handleDropHeldItem = useCallback(() => {
+    engineRef.current?.dropHeldItem(5.5);
+    setShopOpen(false);
+  }, []);
+
+  const handleArcadeSelectGame = useCallback((gameId: ArcadeGameId, seatIndex?: number) => {
+    setArcadeGame(gameId);
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'arcade_join', gameId, seatIndex });
+    }
+  }, []);
+
+  const handleSubmitArcadeScore = useCallback((gameId: ArcadeGameId, score: number) => {
+    engineRef.current?.submitLocalArcadeScore(gameId, score);
+  }, []);
+
+  const handleAirHockeyInput = useCallback((x: number, y: number) => {
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'airhockey_input', x, y });
+    }
+  }, []);
+
+  const handleAirHockeyReset = useCallback(() => {
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'airhockey_reset' });
+    }
+  }, []);
+
+  const handleHoopsStart = useCallback(() => {
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'hoops_start' });
+    }
+  }, []);
+
+  const handleHoopsShot = useCallback((made: boolean, swish: boolean) => {
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'hoops_shot', made, swish });
+    }
+  }, []);
+
+  const handleMoleStart = useCallback(() => {
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'mole_start' });
+    }
+  }, []);
+
+  const handleMoleWhack = useCallback((holeIndex: number) => {
+    if (screenRef.current === 'room') {
+      socketRef.current?.emit('city:interact', { kind: 'mole_whack', holeIndex });
+    }
+  }, []);
 
   const handleToggleMute = () => {
     const next = !muted;
@@ -646,13 +714,10 @@ export default function App() {
         health={hud.health}
         maxHealth={hud.maxHealth}
         heldItemId={hud.heldItemId}
-        onBuyItem={(catalogId) => engineRef.current?.purchaseShopItem(catalogId) ?? { ok: false, msg: 'Unavailable' }}
-        onUseHeld={() => engineRef.current?.useHeldItem()}
-        onDropHeld={() => {
-          engineRef.current?.dropHeldItem(5.5);
-          setShopOpen(false);
-        }}
-        onClose={() => setShopOpen(false)}
+        onBuyItem={handleBuyShopItem}
+        onUseHeld={handleUseHeldItem}
+        onDropHeld={handleDropHeldItem}
+        onClose={handleCloseShop}
       />
 
       <ArcadeModal
@@ -661,48 +726,19 @@ export default function App() {
         arcadeState={
           screen === 'room' && roomState?.city
             ? roomState.city.arcade
-            : (engineRef.current?.getCityState().arcade ?? createInitialCityFeaturesState().arcade)
+            : (engineRef.current?.getCityState().arcade ?? FALLBACK_ARCADE_STATE)
         }
         localPlayerId={localPlayerId}
         isMultiplayer={screen === 'room'}
         coins={hud.coins}
-        onSelectGame={(gameId, seatIndex) => {
-          setArcadeGame(gameId);
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'arcade_join', gameId, seatIndex });
-          }
-        }}
-        onSubmitScore={(gameId, score) => engineRef.current?.submitLocalArcadeScore(gameId, score)}
-        onAirHockeyInput={(x, y) => {
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'airhockey_input', x, y });
-          }
-        }}
-        onAirHockeyReset={() => {
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'airhockey_reset' });
-          }
-        }}
-        onHoopsStart={() => {
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'hoops_start' });
-          }
-        }}
-        onHoopsShot={(made, swish) => {
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'hoops_shot', made, swish });
-          }
-        }}
-        onMoleStart={() => {
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'mole_start' });
-          }
-        }}
-        onMoleWhack={(holeIndex) => {
-          if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'mole_whack', holeIndex });
-          }
-        }}
+        onSelectGame={handleArcadeSelectGame}
+        onSubmitScore={handleSubmitArcadeScore}
+        onAirHockeyInput={handleAirHockeyInput}
+        onAirHockeyReset={handleAirHockeyReset}
+        onHoopsStart={handleHoopsStart}
+        onHoopsShot={handleHoopsShot}
+        onMoleStart={handleMoleStart}
+        onMoleWhack={handleMoleWhack}
         onClose={handleCloseArcade}
       />
 

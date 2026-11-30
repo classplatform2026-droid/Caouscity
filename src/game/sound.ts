@@ -601,6 +601,107 @@ class SoundManager {
     });
   }
 
+  public playAirHockeyClack(intensity = 1) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(720 + intensity * 220, t);
+    osc.frequency.exponentialRampToValueAtTime(240, t + 0.045);
+    gain.gain.setValueAtTime(Math.min(0.24, 0.14 * intensity), t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.055);
+  }
+
+  public playMolePop() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(280, t);
+    osc.frequency.exponentialRampToValueAtTime(620, t + 0.065);
+    gain.gain.setValueAtTime(0.12, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.075);
+  }
+
+  public playMoleWhack(gold = false) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    // Cartoon rubber mallet bonk
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(gold ? 480 : 320, t);
+    osc.frequency.exponentialRampToValueAtTime(110, t + 0.09);
+    gain.gain.setValueAtTime(0.26, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.11);
+
+    if (gold) {
+      [1046.5, 1318.5].forEach((freq, i) => {
+        const dOsc = ctx.createOscillator();
+        const dGain = ctx.createGain();
+        dOsc.type = 'sine';
+        dOsc.frequency.setValueAtTime(freq, t + i * 0.055);
+        dGain.gain.setValueAtTime(0.18, t + i * 0.055);
+        dGain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.055 + 0.15);
+        dOsc.connect(dGain);
+        dGain.connect(this.sfxGain!);
+        dOsc.start(t + i * 0.055);
+        dOsc.stop(t + i * 0.055 + 0.16);
+      });
+    }
+  }
+
+  public playMoleBomb() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(210, t);
+    osc.frequency.exponentialRampToValueAtTime(65, t + 0.24);
+    gain.gain.setValueAtTime(0.24, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.26);
+  }
+
+  public playArcadeBuzzer() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(190, t);
+    osc.frequency.setValueAtTime(165, t + 0.18);
+    gain.gain.setValueAtTime(0.22, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.44);
+  }
+
   public playRideLatch() {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || this.muted) return;
@@ -732,6 +833,57 @@ class SoundManager {
     osc.start(t);
     lfo.stop(t + 0.6);
     osc.stop(t + 0.6);
+  }
+
+  public playCoasterHazardWhoosh(kind: 'fire_ring' | 'sawblade' | 'laser_gate') {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+
+    if (kind === 'sawblade') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(920, t);
+      osc.frequency.exponentialRampToValueAtTime(340, t + 0.22);
+      gain.gain.setValueAtTime(0.22, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.25);
+    } else if (kind === 'laser_gate') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(1480, t);
+      osc.frequency.exponentialRampToValueAtTime(280, t + 0.16);
+      gain.gain.setValueAtTime(0.16, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.19);
+    } else {
+      const bufferSize = Math.floor(ctx.sampleRate * 0.28);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.sin((i / bufferSize) * Math.PI);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(950, t);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.28, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      noise.start(t);
+    }
   }
 }
 

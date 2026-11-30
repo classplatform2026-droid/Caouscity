@@ -37,10 +37,15 @@ import {
   CityFeaturesStateSnapshot,
   MINI_SHOP_POS,
   SHOP_CATALOG,
+  cloneArcadeState,
   createInitialCityFeaturesState,
   findGrindRailSnap,
   getShopItemCatalog,
+  recordArcadeLeaderboardScore,
   stepCityFeaturesSimulation,
+  COASTER_BRAKE_START_S,
+  COASTER_HAZARDS,
+  COASTER_LIFT_END_S,
   COASTER_SEAT_COUNT,
   COASTER_STATION,
   RidesStateSnapshot,
@@ -48,6 +53,7 @@ import {
   TOWER_SEAT_COUNT,
   createInitialRidesState,
   evaluateCoasterTrack,
+  getCoasterCarPositions,
   getCoasterSeatTransform,
   getTowerSeatTransform,
   stepRidesSimulation,
@@ -332,6 +338,8 @@ export class ChaosEngine {
   private lastLiftClickAt = 0;
   private lastWindSfxAt = 0;
   private lastScreamSfxAt = 0;
+  private lastCoasterHazardId: string | null = null;
+  private lastCoasterHitAt = 0;
 
   private projectilePool: PooledProjectile[] = [];
   private particlePool: Particle[] = [];
@@ -802,16 +810,7 @@ export class ChaosEngine {
         : undefined;
       this.cityState = {
         shopItems: cityState.shopItems.map((i) => ({ ...i })),
-        arcade: {
-          highScores: { ...cityState.arcade.highScores },
-          activePlayers: {
-            racing: [...cityState.arcade.activePlayers.racing],
-            hoops: [...cityState.arcade.activePlayers.hoops],
-            airhockey: [...cityState.arcade.activePlayers.airhockey],
-            pinball: [...cityState.arcade.activePlayers.pinball],
-          },
-          airHockey: { ...cityState.arcade.airHockey },
-        },
+        arcade: cloneArcadeState(cityState.arcade),
         skateboards: cityState.skateboards.map((b) => {
           if (b.riderId === localId && localPrevBoard) {
             return {
@@ -1155,9 +1154,8 @@ export class ChaosEngine {
       this.callbacks.onCityInteractEmit?.({ kind: 'arcade_score', gameId, score });
       return;
     }
-    const cur = this.cityState.arcade.highScores[gameId];
-    if (score > cur.score) {
-      this.cityState.arcade.highScores[gameId] = { score, playerName: 'You' };
+    const isRecord = recordArcadeLeaderboardScore(this.cityState.arcade, gameId, this.localPlayerId, 'You', score);
+    if (isRecord) {
       this.localCoins += 15;
       sound.playArcadeGoal();
     } else if (score > 0) {
@@ -1248,7 +1246,20 @@ export class ChaosEngine {
       sound.playArcadeCoin();
     } else if (data.kind === 'goal') {
       sound.playArcadeGoal();
-      this.spawnParticles(48.2, 1.3, 11.4, 0x38bdf8, 12, 6);
+      this.spawnParticles(47.7, 1.3, 13.4, 0x38bdf8, 12, 6);
+    } else if (data.kind === 'swish') {
+      sound.playSwish();
+      this.spawnParticles(41.7, 1.8, 11.6, 0xf97316, 10, 5);
+    } else if (data.kind === 'mole_hit') {
+      sound.playMoleWhack(false);
+    } else if (data.kind === 'mole_gold') {
+      sound.playMoleWhack(true);
+      this.spawnParticles(41.7, 1.2, 15.0, 0xfacc15, 10, 5);
+    } else if (data.kind === 'mole_bomb') {
+      sound.playMoleBomb();
+      this.spawnParticles(41.7, 1.2, 15.0, 0xef4444, 10, 5);
+    } else if (data.kind === 'buzzer') {
+      sound.playArcadeBuzzer();
     }
   }
 
@@ -1468,7 +1479,7 @@ export class ChaosEngine {
       if (openSeats <= 0) {
         return {
           kind: 'occupied',
-          prompt: 'Mega Coaster Full (6/6)',
+          prompt: `Mega Coaster Full (${COASTER_SEAT_COUNT}/${COASTER_SEAT_COUNT})`,
           actionLabel: null,
         };
       }
@@ -1581,7 +1592,7 @@ export class ChaosEngine {
       };
     }
 
-    // Arcade Room Cabinets & Air Hockey Table
+    // Arcade Room Machines & Air Hockey Table
     let nearestArc: { id: ArcadeGameId; title: string; dist: number } | null = null;
     for (const m of ARCADE_MACHINES) {
       const dist = Math.hypot(this.playerPos.x - m.x, this.playerPos.z - m.z);
@@ -1592,11 +1603,40 @@ export class ChaosEngine {
       }
     }
     if (nearestArc) {
+      const arc = this.cityState.arcade;
+      let prompt = `Press E to Play ${nearestArc.title}`;
+      let actionLabel = 'Play';
+      if (nearestArc.id === 'airhockey') {
+        const ah = arc.airHockey;
+        const openSeats = (ah.seat0 ? 0 : 1) + (ah.seat1 ? 0 : 1);
+        if (openSeats === 0) {
+          prompt = `${nearestArc.title} (2/2 Full) — Press E to Spectate`;
+          actionLabel = 'Watch';
+        } else {
+          prompt = `Press E to Play ${nearestArc.title} (${openSeats}/2 Seats Open)`;
+        }
+      } else if (nearestArc.id === 'hoops') {
+        const h = arc.hoops;
+        if (h.playerId && h.playerId !== this.localPlayerId) {
+          prompt = `${nearestArc.title} (Occupied by ${h.playerName || 'Player'}) — Press E to Watch`;
+          actionLabel = 'Watch';
+        } else {
+          prompt = `Press E to Play ${nearestArc.title} (1/1 Open)`;
+        }
+      } else if (nearestArc.id === 'whackamole') {
+        const wm = arc.whackamole;
+        if (wm.playerId && wm.playerId !== this.localPlayerId) {
+          prompt = `${nearestArc.title} (Occupied by ${wm.playerName || 'Player'}) — Press E to Watch`;
+          actionLabel = 'Watch';
+        } else {
+          prompt = `Press E to Play ${nearestArc.title} (1/1 Open)`;
+        }
+      }
       return {
         kind: 'open_arcade',
         arcadeId: nearestArc.id,
-        prompt: `Press E to Play ${nearestArc.title}`,
-        actionLabel: 'Play',
+        prompt,
+        actionLabel,
       };
     }
 
@@ -2708,6 +2748,38 @@ export class ChaosEngine {
       }
     }
 
+    // Dangerous Track Collision for Pedestrians (Explore/Practice local hazard)
+    if (
+      this.mode !== 'multiplayer' &&
+      !this.localRideSeat &&
+      this.ridesState.coaster.phase === 'running' &&
+      this.ridesState.coaster.speed > 13
+    ) {
+      const nowHitMs = performance.now();
+      if (nowHitMs - this.lastCoasterHitAt > 1200) {
+        const cars = getCoasterCarPositions(this.coasterSInterp);
+        for (const car of cars) {
+          const dx = this.playerPos.x - car.x;
+          const dz = this.playerPos.z - car.z;
+          const distXZ = Math.hypot(dx, dz);
+          if (distXZ < 1.65 && Math.abs(this.playerPos.y + 0.9 - car.y) < 1.75) {
+            this.lastCoasterHitAt = nowHitMs;
+            const len = distXZ || 1;
+            const kx = dx / len;
+            const kz = dz / len;
+            this.playerVel.set(kx * 22, 11.5, kz * 22);
+            this.grounded = false;
+            this.coyoteTimer = 0;
+            this.cameraShake = 0.36;
+            sound.playBounce(1.5);
+            this.spawnParticles(this.playerPos.x, this.playerPos.y + 1, this.playerPos.z, 0xef4444, 14, 9);
+            this.showTrickBanner('WATCH OUT!! COASTER HIT!');
+            break;
+          }
+        }
+      }
+    }
+
     if ((this.mode === 'practice' || this.mode === 'explore') && this.playerPos.y < VOID_DEATH_Y) {
       const sp = SPAWN_POINTS[0];
       this.applyServerRespawn(sp.x, sp.y, sp.z, sp.yaw);
@@ -2901,21 +2973,58 @@ export class ChaosEngine {
       const nowMs = performance.now();
       if (this.localRideSeat?.ride === 'coaster' && this.ridesState.coaster.phase === 'running') {
         const spd = this.ridesState.coaster.speed;
-        if (this.ridesState.coaster.s < 0.24 && nowMs - this.lastLiftClickAt > 260) {
+        if (this.ridesState.coaster.s < COASTER_LIFT_END_S && nowMs - this.lastLiftClickAt > 230) {
           this.lastLiftClickAt = nowMs;
           sound.playCoasterLiftClick();
         }
         if (spd > 15) {
-          windIntensity = Math.min(1, (spd - 15) / 18);
-          if (nowMs - this.lastWindSfxAt > 240) {
+          windIntensity = Math.min(1, (spd - 15) / 22);
+          if (nowMs - this.lastWindSfxAt > 220) {
             this.lastWindSfxAt = nowMs;
             sound.playRideWindBurst(windIntensity);
           }
+          if (spd > 28) {
+            this.cameraShake = Math.max(this.cameraShake, Math.min(0.08, (spd - 28) * 0.0045));
+          }
+
+          // Check Track Danger Hazards (Fire Rings, Sawblade Gates, Laser Portals)
+          let activeHazardId: string | null = null;
+          for (const haz of COASTER_HAZARDS) {
+            const ds = Math.abs(this.coasterSInterp - haz.s);
+            const wrapDs = Math.min(ds, 1 - ds);
+            if (wrapDs < 0.018) {
+              activeHazardId = haz.id;
+              if (this.lastCoasterHazardId !== haz.id) {
+                this.lastCoasterHazardId = haz.id;
+                sound.playCoasterHazardWhoosh(haz.kind);
+                this.cameraShake = Math.max(this.cameraShake, 0.22);
+                const msg = this.mode !== 'multiplayer' ? `${haz.label} +5 Coins` : haz.label;
+                this.showTrickBanner(msg);
+                if (this.mode !== 'multiplayer') {
+                  this.localCoins += 5;
+                }
+                if (haz.kind === 'fire_ring') {
+                  this.spawnParticles(haz.pos.x, haz.pos.y + 0.8, haz.pos.z, 0xf97316, 12, 9);
+                }
+              }
+              break;
+            }
+          }
+          if (!activeHazardId && this.lastCoasterHazardId) {
+            // Clear once we leave the gate radius
+            const prevHaz = COASTER_HAZARDS.find((h) => h.id === this.lastCoasterHazardId);
+            if (prevHaz) {
+              const ds = Math.abs(this.coasterSInterp - prevHaz.s);
+              if (Math.min(ds, 1 - ds) > 0.03) {
+                this.lastCoasterHazardId = null;
+              }
+            }
+          }
+
           const sample = evaluateCoasterTrack(this.coasterSInterp);
-          if ((sample.inLoop || spd > 24) && nowMs - this.lastScreamSfxAt > 2800) {
+          if ((sample.inLoop || spd > 30) && nowMs - this.lastScreamSfxAt > 2900) {
             this.lastScreamSfxAt = nowMs;
-            sound.playFunnyScream(sample.inLoop ? 1.18 : 0.95);
-            this.showTrickBanner(sample.inLoop ? '360° LOOP!! WOOO!' : 'SPEED DROP!!');
+            sound.playFunnyScream(sample.inLoop ? 1.22 : 1.0);
           }
         }
       } else if (this.localRideSeat?.ride === 'tower') {
@@ -3198,10 +3307,10 @@ export class ChaosEngine {
 
             const targetRideFov =
               this.ridesState.coaster.phase === 'running'
-                ? 75 + Math.max(0, (this.ridesState.coaster.speed - 12) * 0.65)
+                ? 75 + Math.max(0, (this.ridesState.coaster.speed - 12) * 0.72)
                 : 75;
             if (Math.abs(this.camera.fov - targetRideFov) > 0.1) {
-              this.camera.fov = THREE.MathUtils.damp(this.camera.fov, Math.min(92, targetRideFov), 6, dt);
+              this.camera.fov = THREE.MathUtils.damp(this.camera.fov, Math.min(98, targetRideFov), 6, dt);
               this.camera.updateProjectionMatrix();
             }
           } else {

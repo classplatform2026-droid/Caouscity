@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { getTerrainHeightAt } from '../shared/chaosCityData';
+import { MAP_BOXES, getTerrainHeightAt } from '../shared/chaosCityData';
 import type { RampCollider } from '../shared/chaosCityData';
 import {
   COASTER_CARS,
   COASTER_CAR_SPACING_METERS,
+  COASTER_HAZARDS,
   COASTER_STATION,
   COASTER_TRACK_LENGTH,
   RIDE_STATIC_RAMPS,
@@ -117,10 +118,10 @@ function buildRampMesh(r: RampCollider, mat: THREE.Material): THREE.Mesh {
 }
 
 function isPillarBlocked(x: number, z: number): boolean {
-  // North Ave road
-  if (Math.abs(x) < 5.6 && z < -16.5) return true;
-  // Ring Road north leg
-  if (z > -22.2 && z < -17.8) return true;
+  // Cardinal avenues + sidewalks
+  if (Math.abs(x) < 5.6 || Math.abs(z) < 5.6) return true;
+  // Ring Road around Central Town Square
+  if (Math.abs(x) <= 21.5 && Math.abs(z) <= 21.5 && (Math.abs(x) >= 13.5 || Math.abs(z) >= 13.5)) return true;
   // Coaster station footprint
   if (x > 7.8 && x < 18.2 && z > -26.6 && z < -21.2) return true;
   // Park pond
@@ -133,6 +134,13 @@ function isPillarBlocked(x: number, z: number): boolean {
   if (x > -16.6 && x < -7.4 && z > -52.6 && z < -43.4) return true;
   // Free fall tower deck
   if (x > 27.8 && x < 36.2 && z > -51.2 && z < -42.8) return true;
+  // Any solid building, container, or cover footprint
+  for (const b of MAP_BOXES) {
+    if (b.kind === 'fence' || b.kind === 'ground') continue;
+    if (Math.abs(x - b.x) < b.w * 0.5 + 0.85 && Math.abs(z - b.z) < b.d * 0.5 + 0.85) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -141,7 +149,7 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   root.name = 'extreme-amusement-rides';
   scene.add(root);
 
-  const hazardTex = createHazardStripeTexture();
+  const hazardTex = createHazardStripeTexture(maxAniso);
   hazardTex.repeat.set(4, 1);
 
   const railMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.22, metalness: 0.85 });
@@ -162,7 +170,7 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   const coasterGroup = new THREE.Group();
   root.add(coasterGroup);
 
-  const trackSegs = 320;
+  const trackSegs = 640;
   const leftRailGeo = buildClosedTrackTubeGeometry(
     (r, u) => ({
       x: -r.x * 0.48 - u.x * 0.03,
@@ -203,7 +211,7 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   coasterGroup.add(leftRail, rightRail, spineMesh);
 
   // Instanced cross-ties + spine web struts along track
-  const tieCount = 190;
+  const tieCount = 420;
   const tieGeo = new THREE.BoxGeometry(1.06, 0.08, 0.14);
   const tieInst = new THREE.InstancedMesh(tieGeo, tieMat, tieCount);
   const strutGeo = new THREE.BoxGeometry(0.11, 0.3, 0.11);
@@ -238,14 +246,14 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   strutInst.instanceMatrix.needsUpdate = true;
   coasterGroup.add(tieInst, strutInst);
 
-  // Terrain-grounded vertical support pillars (avoiding roads, pond, skate, court, gazebo, tower)
+  // Terrain-grounded vertical support pillars (avoiding roads, pond, skate, court, gazebo, tower, buildings)
   const pillarEntries: Array<{ x: number; z: number; topY: number; groundY: number }> = [];
-  const pillarSteps = 54;
+  const pillarSteps = 110;
   for (let i = 0; i < pillarSteps; i++) {
     const sample = evaluateCoasterTrack(i / pillarSteps);
     if (sample.pos.y < 2.2) continue;
-    // Skip upper inverted arc of vertical loop so no beam pierces lower loop track
-    if (sample.inLoop && sample.pos.y > 7.0) continue;
+    // Skip upper inverted arc of vertical loops so no beam pierces lower loop track
+    if (sample.inLoop && sample.pos.y > 7.2) continue;
     if (isPillarBlocked(sample.pos.x, sample.pos.z)) continue;
     const gx = sample.pos.x - sample.up.x * 0.36;
     const gz = sample.pos.z - sample.up.z * 0.36;
@@ -256,10 +264,14 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     pillarEntries.push({ x: gx, z: gz, topY, groundY });
   }
 
-  // Dedicated twin lateral A-frame supports flanking the 360° Vertical Loop (y=17.6m)
-  for (const lx of [10.0, 17.5]) {
-    const gY = getTerrainHeightAt(lx, -56.9);
-    pillarEntries.push({ x: lx, z: -56.9, topY: 16.5, groundY: gY });
+  // Dedicated twin lateral A-frame supports flanking BOTH 360° Vertical Loops
+  for (const lx of [23.6, 31.4]) {
+    const gY = getTerrainHeightAt(lx, 56.2);
+    pillarEntries.push({ x: lx, z: 56.2, topY: 19.2, groundY: gY });
+  }
+  for (const lx of [7.6, 15.4]) {
+    const gY = getTerrainHeightAt(lx, -57.0);
+    pillarEntries.push({ x: lx, z: -57.0, topY: 18.2, groundY: gY });
   }
 
   if (pillarEntries.length > 0) {
@@ -288,10 +300,148 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     coasterGroup.add(pInst, fInst);
   }
 
-  // Loop summit cross-brace connecting A-frame posts to apex spine
-  const loopBrace = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.28, 0.32), spineMat);
-  loopBrace.position.set(13.75, 16.5, -56.3);
-  coasterGroup.add(loopBrace);
+  // Loop summit cross-braces connecting A-frame posts to apex spines
+  const loopBrace1 = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.3, 0.34), spineMat);
+  loopBrace1.position.set(27.5, 19.2, 55.6);
+  coasterGroup.add(loopBrace1);
+
+  const loopBrace2 = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.3, 0.34), spineMat);
+  loopBrace2.position.set(11.5, 18.2, -56.4);
+  coasterGroup.add(loopBrace2);
+
+  // 31.5m Lift Summit Warning Beacon Arch
+  const summitBeaconMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0xef4444,
+    emissiveIntensity: 1.1,
+  });
+  const summitPoleL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.2, 8), steelDarkMat);
+  summitPoleL.position.set(48.5, 32.8, -26.4);
+  const summitPoleR = summitPoleL.clone();
+  summitPoleR.position.set(48.5, 32.8, -23.6);
+  const summitBulbL = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), summitBeaconMat);
+  summitBulbL.position.set(48.5, 34.5, -26.4);
+  const summitBulbR = summitBulbL.clone();
+  summitBulbR.position.set(48.5, 34.5, -23.6);
+  const dangerSignTex = createSignTexture('DANGER 31.5M', 'EXTREME DROP AHEAD', '#7F1D1D', '#FEF08A', '#EF4444', maxAniso);
+  const dangerSummitSign = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 1.2, 3.2),
+    new THREE.MeshStandardMaterial({ map: dangerSignTex, roughness: 0.35 })
+  );
+  dangerSummitSign.position.set(48.5, 33.8, -25.0);
+  coasterGroup.add(summitPoleL, summitPoleR, summitBulbL, summitBulbR, dangerSummitSign);
+
+  // =========================================================================
+  // TRACK DANGER HAZARDS: FIRE RINGS, SPINNING SAWBLADES & LASER GATES
+  // =========================================================================
+  const fireMat = new THREE.MeshStandardMaterial({
+    color: 0xf97316,
+    emissive: 0xff4500,
+    emissiveIntensity: 1.35,
+    roughness: 0.3,
+  });
+  const flameTipMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xfacc15,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+  });
+  const bladeSteelMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    metalness: 0.9,
+    roughness: 0.18,
+  });
+  const laserMat = new THREE.MeshStandardMaterial({
+    color: 0xff1e42,
+    emissive: 0xff0033,
+    emissiveIntensity: 1.8,
+    transparent: true,
+    opacity: 0.88,
+  });
+
+  const fireRingAnims: Array<{ flames: THREE.Mesh[]; s: number; mat: THREE.MeshStandardMaterial }> = [];
+  const sawbladeAnims: Array<{ blades: THREE.Group[]; s: number }> = [];
+  const laserGateAnims: Array<{ beams: THREE.Mesh[]; s: number }> = [];
+
+  for (const haz of COASTER_HAZARDS) {
+    const hGroup = new THREE.Group();
+    hGroup.position.set(haz.pos.x, haz.pos.y, haz.pos.z);
+    const hq = basisToQuaternion(haz.right, haz.up, haz.tangent);
+    hGroup.quaternion.set(hq.x, hq.y, hq.z, hq.w);
+    coasterGroup.add(hGroup);
+
+    if (haz.kind === 'fire_ring') {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.16, 8, 22), steelDarkMat);
+      ring.position.set(0, 0.9, 0);
+      hGroup.add(ring);
+
+      const flames: THREE.Mesh[] = [];
+      const flameMatLocal = fireMat.clone();
+      for (let f = 0; f < 10; f++) {
+        const ang = (f / 10) * Math.PI * 2;
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.78, 6), f % 2 === 0 ? flameMatLocal : flameTipMat);
+        cone.position.set(Math.cos(ang) * 2.1, 0.9 + Math.sin(ang) * 2.1, 0);
+        cone.rotation.z = ang + Math.PI * 0.5;
+        hGroup.add(cone);
+        flames.push(cone);
+      }
+      fireRingAnims.push({ flames, s: haz.s, mat: flameMatLocal });
+    } else if (haz.kind === 'sawblade') {
+      // Twin hazard-striped gantries flanking track with giant spinning toothed sawblades
+      const archTop = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.28, 0.34), hazardMat);
+      archTop.position.set(0, 3.1, 0);
+      hGroup.add(archTop);
+
+      const blades: THREE.Group[] = [];
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.4, 0.28), steelDarkMat);
+        post.position.set(side * 2.65, 1.4, 0);
+        hGroup.add(post);
+
+        const sawRoot = new THREE.Group();
+        sawRoot.position.set(side * 1.85, 1.15, 0);
+        sawRoot.rotation.y = Math.PI * 0.5;
+        const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, 0.08, 16), bladeSteelMat);
+        disc.rotation.x = Math.PI * 0.5;
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.14, 10), canopyRedMat);
+        hub.rotation.x = Math.PI * 0.5;
+        sawRoot.add(disc, hub);
+
+        for (let t = 0; t < 8; t++) {
+          const ta = (t / 8) * Math.PI * 2;
+          const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.42, 4), bladeSteelMat);
+          tooth.position.set(Math.cos(ta) * 1.12, Math.sin(ta) * 1.12, 0);
+          tooth.rotation.z = ta - Math.PI * 0.5;
+          sawRoot.add(tooth);
+        }
+        hGroup.add(sawRoot);
+        blades.push(sawRoot);
+      }
+      sawbladeAnims.push({ blades, s: haz.s });
+    } else {
+      // Laser Gate portal
+      const postL = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.5, 0.26), hazardMat);
+      postL.position.set(-2.3, 1.45, 0);
+      const postR = postL.clone();
+      postR.position.set(2.3, 1.45, 0);
+      const beamTop = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.3, 0.32), steelDarkMat);
+      beamTop.position.set(0, 3.15, 0);
+      hGroup.add(postL, postR, beamTop);
+
+      const beams: THREE.Mesh[] = [];
+      for (const lz of [-0.45, 0.45]) {
+        const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 4.4, 6), laserMat);
+        b1.rotation.z = Math.PI * 0.34;
+        b1.position.set(0, 1.65, lz);
+        const b2 = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 4.4, 6), laserMat);
+        b2.rotation.z = -Math.PI * 0.34;
+        b2.position.set(0, 1.65, lz);
+        hGroup.add(b1, b2);
+        beams.push(b1, b2);
+      }
+      laserGateAnims.push({ beams, s: haz.s });
+    }
+  }
 
   // Coaster Station Deck & Canopy
   const stDeck = new THREE.Mesh(
@@ -335,7 +485,7 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   }
 
   // Station Marquee Sign
-  const coasterSignTex = createSignTexture('MEGA COASTER', '360° VERTICAL LOOP', '#7C2D12', '#FEF08A', '#F97316', maxAniso);
+  const coasterSignTex = createSignTexture('MEGA COASTER', '2 LOOPS • DANGER ZONE', '#7F1D1D', '#FEF08A', '#EF4444', maxAniso);
   const coasterSign = new THREE.Mesh(
     new THREE.BoxGeometry(4.4, 1.35, 0.22),
     new THREE.MeshStandardMaterial({ map: coasterSignTex, roughness: 0.4 })
@@ -357,8 +507,8 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     root.add(buildRampMesh(r, rampMat));
   }
 
-  // 3 Articulated Roller Coaster Cars (each holds 2 side-by-side seats)
-  const carColors = [0xef4444, 0xfacc15, 0x38bdf8];
+  // 4 Articulated Roller Coaster Cars (each holds 2 side-by-side seats)
+  const carColors = [0xef4444, 0xfacc15, 0x38bdf8, 0xa855f7];
   const coasterCars: Array<{ group: THREE.Group; restraintPivot: THREE.Group }> = [];
 
   for (let c = 0; c < COASTER_CARS; c++) {
@@ -647,6 +797,18 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   }
   windGroup.visible = false;
 
+  // Rail Spark Particles trailing lead car at high speed
+  const sparkGroup = new THREE.Group();
+  const sparkMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const sparks: Array<{ mesh: THREE.Mesh; offset: number; phase: number }> = [];
+  for (let i = 0; i < 12; i++) {
+    const sm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.28), sparkMat);
+    sparkGroup.add(sm);
+    sparks.push({ mesh: sm, offset: (i % 2 === 0 ? -0.48 : 0.48), phase: i * 0.52 });
+  }
+  sparkGroup.visible = false;
+  coasterGroup.add(sparkGroup);
+
   const qCar = new THREE.Quaternion();
 
   const update: Rides3DHandle['update'] = (
@@ -671,6 +833,59 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
       qCar.set(q.x, q.y, q.z, q.w);
       car.group.quaternion.copy(qCar);
       car.restraintPivot.rotation.x = restraintAngle;
+    }
+
+    // Animate Danger Summit Beacons, Fire Rings, Sawblades, Laser Gates & Rail Sparks
+    summitBeaconMat.emissiveIntensity = 0.6 + 0.9 * Math.abs(Math.sin(elapsedSec * 7.5));
+
+    const wrapDist = (a: number, b: number) => {
+      const d = Math.abs(a - b);
+      return Math.min(d, 1 - d);
+    };
+
+    for (const fr of fireRingAnims) {
+      const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, fr.s) < 0.035;
+      fr.mat.emissiveIntensity = near ? 2.4 : 1.15 + 0.35 * Math.sin(elapsedSec * 9);
+      for (let i = 0; i < fr.flames.length; i++) {
+        const fl = fr.flames[i];
+        const flicker = (near ? 1.65 : 1.0) + 0.28 * Math.sin(elapsedSec * 18 + i * 1.3);
+        fl.scale.set(near ? 1.25 : 1, flicker, near ? 1.25 : 1);
+      }
+    }
+
+    for (const sb of sawbladeAnims) {
+      const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, sb.s) < 0.04;
+      const spinSpeed = near ? 16 : 8.5;
+      sb.blades[0].rotation.z += dt * spinSpeed;
+      sb.blades[1].rotation.z -= dt * spinSpeed;
+    }
+
+    laserMat.opacity = 0.55 + 0.4 * Math.abs(Math.sin(elapsedSec * 14));
+    for (const lg of laserGateAnims) {
+      const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, lg.s) < 0.035;
+      for (const bm of lg.beams) {
+        const sc = near ? 1.45 : 0.95;
+        bm.scale.set(sc, 1, sc);
+      }
+    }
+
+    if (state.coaster.phase === 'running' && state.coaster.speed > 24) {
+      sparkGroup.visible = true;
+      const lead = evaluateCoasterTrack(interpCoasterS);
+      sparkGroup.position.set(lead.pos.x, lead.pos.y, lead.pos.z);
+      const lq = basisToQuaternion(lead.right, lead.up, lead.tangent);
+      sparkGroup.quaternion.set(lq.x, lq.y, lq.z, lq.w);
+      for (const sp of sparks) {
+        const cyc = (elapsedSec * 9 + sp.phase) % 1;
+        sp.mesh.position.set(
+          sp.offset + Math.sin(sp.phase * 13 + elapsedSec * 20) * 0.28,
+          0.08 + cyc * 0.55,
+          0.35 + cyc * 2.2
+        );
+        sp.mesh.scale.setScalar(1.0 - cyc * 0.7);
+      }
+    } else {
+      sparkGroup.visible = false;
     }
 
     // 2. Update Free Fall Tower Gondola, Cables, Restraints & Beacons

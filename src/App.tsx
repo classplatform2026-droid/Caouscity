@@ -657,7 +657,7 @@ export default function App() {
 
       <ArcadeModal
         open={arcadeGame !== null && inActivePlay}
-        initialGame={arcadeGame ?? 'racing'}
+        initialGame={arcadeGame ?? 'airhockey'}
         arcadeState={
           screen === 'room' && roomState?.city
             ? roomState.city.arcade
@@ -666,10 +666,10 @@ export default function App() {
         localPlayerId={localPlayerId}
         isMultiplayer={screen === 'room'}
         coins={hud.coins}
-        onSelectGame={(gameId) => {
+        onSelectGame={(gameId, seatIndex) => {
           setArcadeGame(gameId);
           if (screen === 'room') {
-            socketRef.current?.emit('city:interact', { kind: 'arcade_join', gameId });
+            socketRef.current?.emit('city:interact', { kind: 'arcade_join', gameId, seatIndex });
           }
         }}
         onSubmitScore={(gameId, score) => engineRef.current?.submitLocalArcadeScore(gameId, score)}
@@ -681,6 +681,26 @@ export default function App() {
         onAirHockeyReset={() => {
           if (screen === 'room') {
             socketRef.current?.emit('city:interact', { kind: 'airhockey_reset' });
+          }
+        }}
+        onHoopsStart={() => {
+          if (screen === 'room') {
+            socketRef.current?.emit('city:interact', { kind: 'hoops_start' });
+          }
+        }}
+        onHoopsShot={(made, swish) => {
+          if (screen === 'room') {
+            socketRef.current?.emit('city:interact', { kind: 'hoops_shot', made, swish });
+          }
+        }}
+        onMoleStart={() => {
+          if (screen === 'room') {
+            socketRef.current?.emit('city:interact', { kind: 'mole_start' });
+          }
+        }}
+        onMoleWhack={(holeIndex) => {
+          if (screen === 'room') {
+            socketRef.current?.emit('city:interact', { kind: 'mole_whack', holeIndex });
           }
         }}
         onClose={handleCloseArcade}

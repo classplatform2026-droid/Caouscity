@@ -497,10 +497,9 @@ export const PROP_BOX_COLLIDERS: BoxCollider[] = [
   { id: 'prop-shop-shelf-w', x: 25.4, y: 0.04, z: -13.0, w: 1.0, h: 1.85, d: 4.2, kind: 'cover' },
   { id: 'prop-shop-shelf-ne', x: 32.0, y: 0.04, z: -15.7, w: 2.2, h: 1.65, d: 0.9, kind: 'cover' },
   // Arcade Room Machines (inside Pixel Arcade at 45, 13)
-  { id: 'prop-arc-racing', x: 41.6, y: 0.04, z: 11.4, w: 1.35, h: 2.0, d: 1.45, kind: 'building' },
-  { id: 'prop-arc-hoops', x: 41.6, y: 0.04, z: 14.8, w: 1.35, h: 2.2, d: 1.55, kind: 'building' },
-  { id: 'prop-arc-airhockey', x: 48.2, y: 0.04, z: 11.4, w: 1.35, h: 0.95, d: 2.1, kind: 'cover' },
-  { id: 'prop-arc-pinball', x: 48.2, y: 0.04, z: 14.8, w: 1.35, h: 1.75, d: 1.7, kind: 'building' },
+  { id: 'prop-arc-hoops', x: 41.7, y: 0.04, z: 11.6, w: 1.45, h: 2.35, d: 1.35, kind: 'building' },
+  { id: 'prop-arc-whackamole', x: 41.7, y: 0.04, z: 15.0, w: 1.35, h: 1.85, d: 1.35, kind: 'building' },
+  { id: 'prop-arc-airhockey', x: 47.7, y: 0.04, z: 13.4, w: 1.32, h: 0.98, d: 2.24, kind: 'cover' },
 ];
 
 // Solid cylindrical colliders for trees, rocks, lamps, silo, pillars, statues & playground disc

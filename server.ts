@@ -28,14 +28,17 @@ import {
   ARCADE_MACHINES,
   MINI_SHOP_POS,
   SHOP_CATALOG,
+  createEmptyMoleHoles,
   createInitialCityFeaturesState,
   getShopItemCatalog,
+  recordArcadeLeaderboardScore,
   stepCityFeaturesSimulation,
   COASTER_SEAT_COUNT,
   COASTER_STATION,
   TOWER_POS,
   TOWER_SEAT_COUNT,
   createInitialRidesState,
+  getCoasterCarPositions,
   getCoasterSeatTransform,
   getTowerSeatTransform,
   stepRidesSimulation,
@@ -114,6 +117,7 @@ interface ServerRoom {
 
 const rooms = new Map<string, ServerRoom>();
 const socketToPlayer = new Map<string, { roomCode: string; playerId: string }>();
+const coasterHitCooldowns = new Map<string, number>();
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -330,6 +334,19 @@ function releasePlayerParkClaims(room: ServerRoom, player: ServerPlayer) {
     ah.seat1Name = null;
   }
   delete room.airHockeyInputs[player.id];
+  const hoops = room.city.arcade.hoops;
+  if (hoops.playerId === player.id) {
+    hoops.playerId = null;
+    hoops.playerName = null;
+    hoops.active = false;
+  }
+  const mole = room.city.arcade.whackamole;
+  if (mole.playerId === player.id) {
+    mole.playerId = null;
+    mole.playerName = null;
+    mole.active = false;
+    mole.holes = createEmptyMoleHoles();
+  }
   for (const [sid, pid] of Object.entries(room.rides.coaster.seats)) {
     if (pid === player.id) delete room.rides.coaster.seats[sid];
   }
@@ -1129,36 +1146,125 @@ async function startServer() {
         const gameId = String(payload?.gameId || '') as ArcadeGameId;
         const machine = ARCADE_MACHINES.find((m) => m.id === gameId);
         if (!machine) return;
-        if (Math.hypot(player.x - machine.x, player.z - machine.z) > 4.6) return;
+        // Must be inside Pixel Arcade (near one of the machines)
+        const nearArcade = ARCADE_MACHINES.some((m) => Math.hypot(player.x - m.x, player.z - m.z) <= 5.8);
+        if (!nearArcade) return;
+
+        // Remove player from other arcade active lists when switching cabinets
+        for (const gId of Object.keys(room.city.arcade.activePlayers) as ArcadeGameId[]) {
+          if (gId !== gameId) {
+            room.city.arcade.activePlayers[gId] = room.city.arcade.activePlayers[gId].filter((id) => id !== player.id);
+          }
+        }
         if (!room.city.arcade.activePlayers[gameId].includes(player.id)) {
           room.city.arcade.activePlayers[gameId].push(player.id);
         }
+
+        // Release single-player stations if player switched away from them
+        const hoops = room.city.arcade.hoops;
+        const mole = room.city.arcade.whackamole;
+        const ah = room.city.arcade.airHockey;
+        if (gameId !== 'hoops' && hoops.playerId === player.id) {
+          hoops.playerId = null;
+          hoops.playerName = null;
+          hoops.active = false;
+        }
+        if (gameId !== 'whackamole' && mole.playerId === player.id) {
+          mole.playerId = null;
+          mole.playerName = null;
+          mole.active = false;
+          mole.holes = createEmptyMoleHoles();
+        }
+        if (gameId !== 'airhockey') {
+          if (ah.seat0 === player.id) {
+            ah.seat0 = null;
+            ah.seat0Name = null;
+          }
+          if (ah.seat1 === player.id) {
+            ah.seat1 = null;
+            ah.seat1Name = null;
+          }
+          delete room.airHockeyInputs[player.id];
+        }
+
         if (gameId === 'airhockey') {
-          const ah = room.city.arcade.airHockey;
-          if (!ah.seat0) {
-            ah.seat0 = player.id;
-            ah.seat0Name = player.name;
-            if (!ah.seat1) {
-              ah.score0 = 0;
-              ah.score1 = 0;
-              ah.winner = null;
-              ah.puckX = 0;
-              ah.puckY = 0;
-              ah.puckVx = 0.35;
-              ah.puckVy = 0.75;
-            }
-          } else if (ah.seat0 !== player.id && !ah.seat1) {
-            ah.seat1 = player.id;
-            ah.seat1Name = player.name;
+          const reqSeat = payload?.seatIndex;
+          const resetTable = () => {
             ah.score0 = 0;
             ah.score1 = 0;
             ah.winner = null;
+            ah.lastScorer = null;
+            ah.servePause = 0.35;
             ah.puckX = 0;
             ah.puckY = 0;
             ah.puckVx = 0.35;
-            ah.puckVy = 0.75;
+            ah.puckVy = 0.78;
+          };
+          if (reqSeat === 0) {
+            if (!ah.seat0 || ah.seat0 === player.id) {
+              if (ah.seat1 === player.id) {
+                ah.seat1 = null;
+                ah.seat1Name = null;
+              }
+              ah.seat0 = player.id;
+              ah.seat0Name = player.name;
+              if (!ah.seat1 || ah.winner) resetTable();
+            }
+          } else if (reqSeat === 1) {
+            if (!ah.seat1 || ah.seat1 === player.id) {
+              if (ah.seat0 === player.id) {
+                ah.seat0 = null;
+                ah.seat0Name = null;
+              }
+              ah.seat1 = player.id;
+              ah.seat1Name = player.name;
+              resetTable();
+            }
+          } else if (reqSeat === -1) {
+            // Explicitly step back to spectate
+            if (ah.seat0 === player.id) {
+              ah.seat0 = null;
+              ah.seat0Name = null;
+            }
+            if (ah.seat1 === player.id) {
+              ah.seat1 = null;
+              ah.seat1Name = null;
+            }
+            delete room.airHockeyInputs[player.id];
+          } else if (ah.seat0 !== player.id && ah.seat1 !== player.id) {
+            if (!ah.seat0) {
+              ah.seat0 = player.id;
+              ah.seat0Name = player.name;
+              if (!ah.seat1 || ah.winner) resetTable();
+            } else if (!ah.seat1) {
+              ah.seat1 = player.id;
+              ah.seat1Name = player.name;
+              resetTable();
+            }
+          }
+        } else if (gameId === 'hoops') {
+          const wantLeave = payload?.seatIndex === -1;
+          if (wantLeave && hoops.playerId === player.id) {
+            hoops.playerId = null;
+            hoops.playerName = null;
+            hoops.active = false;
+          } else if (!wantLeave && (!hoops.playerId || hoops.playerId === player.id)) {
+            hoops.playerId = player.id;
+            hoops.playerName = player.name;
+          }
+        } else if (gameId === 'whackamole') {
+          const wantLeave = payload?.seatIndex === -1;
+          if (wantLeave && mole.playerId === player.id) {
+            mole.playerId = null;
+            mole.playerName = null;
+            mole.active = false;
+            mole.holes = createEmptyMoleHoles();
+          } else if (!wantLeave && (!mole.playerId || mole.playerId === player.id)) {
+            mole.playerId = player.id;
+            mole.playerName = player.name;
           }
         }
+
         io.to(room.code).emit('city:sfx', { kind: 'coin', x: machine.x, y: 1.2, z: machine.z, playerId: player.id });
         io.to(room.code).emit('room:state', serializeRoom(room));
       } else if (kind === 'arcade_leave') {
@@ -1175,13 +1281,26 @@ async function startServer() {
           ah.seat1Name = null;
         }
         delete room.airHockeyInputs[player.id];
+        const hoops = room.city.arcade.hoops;
+        if (hoops.playerId === player.id) {
+          hoops.playerId = null;
+          hoops.playerName = null;
+          hoops.active = false;
+        }
+        const mole = room.city.arcade.whackamole;
+        if (mole.playerId === player.id) {
+          mole.playerId = null;
+          mole.playerName = null;
+          mole.active = false;
+          mole.holes = createEmptyMoleHoles();
+        }
         io.to(room.code).emit('room:state', serializeRoom(room));
       } else if (kind === 'arcade_score') {
         const gameId = String(payload?.gameId || '') as ArcadeGameId;
         const score = Math.max(0, Math.min(999999, Math.floor(Number(payload?.score) || 0)));
         if (!room.city.arcade.highScores[gameId]) return;
-        if (score > room.city.arcade.highScores[gameId].score) {
-          room.city.arcade.highScores[gameId] = { score, playerName: player.name };
+        const isRecord = recordArcadeLeaderboardScore(room.city.arcade, gameId, player.id, player.name, score);
+        if (isRecord) {
           player.coins += 15;
           io.to(room.code).emit('city:sfx', { kind: 'goal', playerId: player.id });
         } else if (score > 0) {
@@ -1189,6 +1308,8 @@ async function startServer() {
         }
         io.to(room.code).emit('room:state', serializeRoom(room));
       } else if (kind === 'airhockey_input') {
+        const ah = room.city.arcade.airHockey;
+        if (ah.seat0 !== player.id && ah.seat1 !== player.id) return;
         const x = Number(payload?.x);
         const y = Number(payload?.y);
         if (Number.isFinite(x) && Number.isFinite(y)) {
@@ -1203,12 +1324,106 @@ async function startServer() {
           ah.score0 = 0;
           ah.score1 = 0;
           ah.winner = null;
+          ah.lastScorer = null;
+          ah.servePause = 0.35;
           ah.puckX = 0;
           ah.puckY = 0;
-          ah.puckVx = 0.35;
-          ah.puckVy = 0.75;
+          ah.puckVx = (Math.random() > 0.5 ? 1 : -1) * 0.35;
+          ah.puckVy = 0.82;
+          io.to(room.code).emit('city:sfx', { kind: 'coin', x: 47.7, y: 1.0, z: 13.4, playerId: player.id });
           io.to(room.code).emit('room:state', serializeRoom(room));
         }
+      } else if (kind === 'hoops_start') {
+        const hoops = room.city.arcade.hoops;
+        if (hoops.playerId && hoops.playerId !== player.id) return;
+        hoops.playerId = player.id;
+        hoops.playerName = player.name;
+        hoops.active = true;
+        hoops.finished = false;
+        hoops.duration = 45;
+        hoops.timeRemaining = 45;
+        hoops.score = 0;
+        hoops.streak = 0;
+        hoops.bestStreak = 0;
+        hoops.shotsMade = 0;
+        hoops.shotsAttempted = 0;
+        hoops.lastGoalAt = 0;
+        io.to(room.code).emit('city:sfx', { kind: 'coin', x: 41.7, y: 1.2, z: 11.6, playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'hoops_shot') {
+        const hoops = room.city.arcade.hoops;
+        if (hoops.playerId !== player.id || !hoops.active) return;
+        const made = Boolean(payload?.made);
+        const swish = Boolean(payload?.swish);
+        hoops.shotsAttempted += 1;
+        if (made) {
+          hoops.shotsMade += 1;
+          hoops.streak += 1;
+          if (hoops.streak > hoops.bestStreak) hoops.bestStreak = hoops.streak;
+          const pts = (swish ? 3 : 2) + (hoops.streak >= 3 ? 1 : 0);
+          hoops.score += pts;
+          hoops.lastGoalAt = Date.now();
+          recordArcadeLeaderboardScore(room.city.arcade, 'hoops', player.id, player.name, hoops.score);
+          io.to(room.code).emit('city:sfx', { kind: 'swish', x: 41.7, y: 1.6, z: 11.6, playerId: player.id });
+        } else {
+          hoops.streak = 0;
+        }
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'mole_start') {
+        const mole = room.city.arcade.whackamole;
+        if (mole.playerId && mole.playerId !== player.id) return;
+        mole.playerId = player.id;
+        mole.playerName = player.name;
+        mole.active = true;
+        mole.finished = false;
+        mole.duration = 35;
+        mole.timeRemaining = 35;
+        mole.score = 0;
+        mole.hits = 0;
+        mole.misses = 0;
+        mole.combo = 0;
+        mole.maxCombo = 0;
+        mole.level = 1;
+        mole.spawnCooldown = 0.25;
+        mole.holes = createEmptyMoleHoles();
+        io.to(room.code).emit('city:sfx', { kind: 'coin', x: 41.7, y: 1.2, z: 15.0, playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'mole_whack') {
+        const mole = room.city.arcade.whackamole;
+        if (mole.playerId !== player.id || !mole.active) return;
+        const holeIdx = Math.floor(Number(payload?.holeIndex));
+        if (!Number.isInteger(holeIdx) || holeIdx < 0 || holeIdx >= mole.holes.length) return;
+        const hole = mole.holes[holeIdx];
+        if (!hole || hole.whacked) return;
+
+        if (hole.kind === 'normal' || hole.kind === 'gold') {
+          const isGold = hole.kind === 'gold';
+          hole.whacked = true;
+          hole.ttl = 0.16;
+          mole.hits += 1;
+          mole.combo += 1;
+          if (mole.combo > mole.maxCombo) mole.maxCombo = mole.combo;
+          const pts = (isGold ? 25 : 10) + Math.min(20, (mole.combo - 1) * 2);
+          mole.score += pts;
+          recordArcadeLeaderboardScore(room.city.arcade, 'whackamole', player.id, player.name, mole.score);
+          io.to(room.code).emit('city:sfx', {
+            kind: isGold ? 'mole_gold' : 'mole_hit',
+            x: 41.7,
+            y: 1.1,
+            z: 15.0,
+            playerId: player.id,
+          });
+        } else if (hole.kind === 'bomb') {
+          hole.whacked = true;
+          hole.ttl = 0.18;
+          mole.combo = 0;
+          mole.score = Math.max(0, mole.score - 15);
+          io.to(room.code).emit('city:sfx', { kind: 'mole_bomb', x: 41.7, y: 1.1, z: 15.0, playerId: player.id });
+        } else {
+          mole.misses += 1;
+          mole.combo = 0;
+        }
+        io.to(room.code).emit('room:state', serializeRoom(room));
       }
     });
 
@@ -1834,13 +2049,31 @@ async function startServer() {
           }
         }
         if (cityEvents.airHockeyGoal !== undefined) {
-          io.to(room.code).emit('city:sfx', { kind: 'goal', x: 48.2, y: 1.0, z: 11.4 });
+          io.to(room.code).emit('city:sfx', { kind: 'goal', x: 47.7, y: 1.0, z: 13.4 });
           if (room.city.arcade.airHockey.winner) {
             const ah = room.city.arcade.airHockey;
             const winPid = cityEvents.airHockeyGoal === 0 ? ah.seat0 : ah.seat1;
+            const winScore = cityEvents.airHockeyGoal === 0 ? ah.score0 : ah.score1;
             const wp = winPid ? room.players.get(winPid) : null;
-            if (wp) wp.coins += 20;
+            if (wp) {
+              wp.coins += 20;
+              recordArcadeLeaderboardScore(room.city.arcade, 'airhockey', wp.id, wp.name, winScore);
+            }
           }
+        }
+        if (cityEvents.hoopsFinished) {
+          const hf = cityEvents.hoopsFinished;
+          const hp = room.players.get(hf.playerId);
+          if (hp && hf.score > 0) hp.coins += Math.min(25, Math.max(5, Math.floor(hf.score / 2)));
+          recordArcadeLeaderboardScore(room.city.arcade, 'hoops', hf.playerId, hf.playerName, hf.score);
+          io.to(room.code).emit('city:sfx', { kind: 'buzzer', x: 41.7, y: 1.5, z: 11.6, playerId: hf.playerId });
+        }
+        if (cityEvents.moleFinished) {
+          const mf = cityEvents.moleFinished;
+          const mp = room.players.get(mf.playerId);
+          if (mp && mf.score > 0) mp.coins += Math.min(25, Math.max(5, Math.floor(mf.score / 20)));
+          recordArcadeLeaderboardScore(room.city.arcade, 'whackamole', mf.playerId, mf.playerName, mf.score);
+          io.to(room.code).emit('city:sfx', { kind: 'buzzer', x: 41.7, y: 1.2, z: 15.0, playerId: mf.playerId });
         }
 
         // Authoritative Extreme Rides Simulation (Mega Roller Coaster & Free Fall Tower)
@@ -1878,6 +2111,37 @@ async function startServer() {
         if (rideEvents.towerDrop) io.to(room.code).emit('rides:sfx', { kind: 'tower_drop' });
         if (rideEvents.towerBraked) io.to(room.code).emit('rides:sfx', { kind: 'tower_brake' });
         if (rideEvents.towerFinished) io.to(room.code).emit('rides:sfx', { kind: 'tower_finish' });
+
+        // Dangerous Coaster Track Collision for Pedestrians
+        if (room.rides.coaster.phase === 'running' && room.rides.coaster.speed > 13) {
+          const seatedSet = new Set(Object.values(room.rides.coaster.seats));
+          const cars = getCoasterCarPositions(room.rides.coaster.s);
+          for (const p of room.players.values()) {
+            if (!p.alive || seatedSet.has(p.id)) continue;
+            const lastHit = coasterHitCooldowns.get(p.id) ?? 0;
+            if (now - lastHit < 1200) continue;
+            for (const car of cars) {
+              const dx = p.x - car.x;
+              const dz = p.z - car.z;
+              const distXZ = Math.hypot(dx, dz);
+              if (distXZ < 1.65 && Math.abs(p.y + 0.9 - car.y) < 1.75) {
+                coasterHitCooldowns.set(p.id, now);
+                const len = distXZ || 1;
+                applyDamageAndKnockback(
+                  room,
+                  p,
+                  null,
+                  25,
+                  (dx / len) * 24,
+                  11.5,
+                  (dz / len) * 24,
+                  'trap'
+                );
+                break;
+              }
+            }
+          }
+        }
       }
 
       io.to(room.code).emit('room:state', serializeRoom(room));

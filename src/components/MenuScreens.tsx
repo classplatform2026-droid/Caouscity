@@ -23,6 +23,7 @@ import {
   WEAPONS,
   WEAPON_ORDER,
 } from '../shared/gameConfig';
+import { ControlLayoutMode, HudPreferences } from '../shared/hudPreferences';
 
 export type TouchModeSetting = 'auto' | 'on' | 'off';
 
@@ -555,11 +556,13 @@ interface SettingsModalProps {
   muted: boolean;
   musicEnabled: boolean;
   touchMode: TouchModeSetting;
+  hudPrefs: HudPreferences;
   onChangeQuality: (q: GraphicsQuality) => void;
   onChangeSensitivity: (s: number) => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
   onChangeTouchMode: (t: TouchModeSetting) => void;
+  onUpdateHudPrefs: (patch: Partial<HudPreferences>) => void;
   onClose: () => void;
 }
 
@@ -570,11 +573,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   muted,
   musicEnabled,
   touchMode,
+  hudPrefs,
   onChangeQuality,
   onChangeSensitivity,
   onToggleMute,
   onToggleMusic,
   onChangeTouchMode,
+  onUpdateHudPrefs,
   onClose,
 }) => {
   if (!open) return null;
@@ -671,6 +676,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 >
                   {t}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-300">Gameplay HUD</span>
+            <button
+              type="button"
+              onClick={() => onUpdateHudPrefs({ hudVisible: !hudPrefs.hudVisible })}
+              className={`h-9 px-3 rounded-xl font-bold text-xs ${
+                hudPrefs.hudVisible ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {hudPrefs.hudVisible ? 'Visible' : 'Hidden'}
+            </button>
+          </div>
+
+          <div>
+            <div className="text-xs font-bold text-slate-300 mb-1.5">Mobile Control Layout</div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'arc', label: 'Arc' },
+                  { id: 'compact', label: 'Compact' },
+                  { id: 'lefty', label: 'Left-Hand' },
+                ] as Array<{ id: ControlLayoutMode; label: string }>
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onUpdateHudPrefs({ controlLayout: item.id })}
+                  className={`h-9 rounded-xl font-bold text-xs border ${
+                    hudPrefs.controlLayout === item.id
+                      ? 'bg-amber-400 border-white text-slate-950'
+                      : 'bg-slate-950 border-white/15 text-slate-200'
+                  }`}
+                >
+                  {item.label}
                 </button>
               ))}
             </div>

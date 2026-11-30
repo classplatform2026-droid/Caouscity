@@ -24,6 +24,12 @@ import {
   WeaponId,
   createInitialCityFeaturesState,
 } from './shared/gameConfig';
+import {
+  DEFAULT_HUD_PREFERENCES,
+  HudPreferences,
+  loadHudPreferences,
+  saveHudPreferences,
+} from './shared/hudPreferences';
 
 function getOrCreatePlayerToken(): string {
   const key = 'chaos_arena_player_token';
@@ -130,10 +136,34 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [touchMode, setTouchMode] = useState<TouchModeSetting>('auto');
+  const [hudPrefs, setHudPrefs] = useState<HudPreferences>(() => loadHudPreferences());
+  const [hudCustomizing, setHudCustomizing] = useState(false);
   const [isPortraitMobile, setIsPortraitMobile] = useState(false);
   const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
 
   const isTouchLayout = touchMode === 'on' || (touchMode === 'auto' && detectTouchDevice());
+
+  const handleUpdateHudPrefs = useCallback((patch: Partial<HudPreferences>) => {
+    setHudPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveHudPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetHudPrefs = useCallback(() => {
+    const next = { ...DEFAULT_HUD_PREFERENCES };
+    setHudPrefs(next);
+    saveHudPreferences(next);
+  }, []);
+
+  const handleToggleHudVisible = useCallback(() => {
+    setHudPrefs((prev) => {
+      const next = { ...prev, hudVisible: !prev.hudVisible };
+      saveHudPreferences(next);
+      return next;
+    });
+  }, []);
 
   // Track portrait mobile warning
   useEffect(() => {
@@ -212,10 +242,10 @@ export default function App() {
     };
   }, []);
 
-  // Freeze engine look/shoot/pointer-lock whenever Shop or Arcade modal is open
+  // Freeze engine look/shoot/pointer-lock whenever Shop, Arcade, or HUD Customizer is open
   useEffect(() => {
-    engineRef.current?.setOverlayOpen(shopOpen || arcadeGame !== null);
-  }, [shopOpen, arcadeGame]);
+    engineRef.current?.setOverlayOpen(shopOpen || arcadeGame !== null || hudCustomizing);
+  }, [shopOpen, arcadeGame, hudCustomizing]);
 
   // Connect Socket.IO client
   useEffect(() => {
@@ -258,6 +288,7 @@ export default function App() {
       } else {
         setShopOpen(false);
         setArcadeGame(null);
+        setHudCustomizing(false);
         engineRef.current?.setModeMenu();
       }
     });
@@ -466,6 +497,7 @@ export default function App() {
     setScoreboardOpen(false);
     setShopOpen(false);
     setArcadeGame(null);
+    setHudCustomizing(false);
     setKillFeed([]);
     setScreen('menu');
     engineRef.current?.setModeMenu();
@@ -641,8 +673,11 @@ export default function App() {
           muted={muted}
           scoreboardOpen={scoreboardOpen}
           isTouchLayout={isTouchLayout}
+          hudPrefs={hudPrefs}
           onToggleMute={handleToggleMute}
           onToggleScoreboard={() => setScoreboardOpen((o) => !o)}
+          onToggleHudVisible={handleToggleHudVisible}
+          onOpenHudCustomizer={() => setHudCustomizing((v) => !v)}
           onSwitchWeapon={(w) => engineRef.current?.switchWeapon(w)}
           onLeaveMatch={handleLeave}
           onRequestAim={() => engineRef.current?.requestPointerLock()}
@@ -658,7 +693,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Touch Controls */}
+      {/* Mobile Touch Controls & HUD Customizer */}
       <MobileControls
         visible={
           inActivePlay &&
@@ -678,6 +713,11 @@ export default function App() {
         ridePhase={hud.ridePhase}
         rideThirdPerson={hud.rideThirdPerson}
         currentWeapon={hud.weapon}
+        hudPrefs={hudPrefs}
+        customizing={inActivePlay && hudCustomizing}
+        onUpdateHudPrefs={handleUpdateHudPrefs}
+        onResetHudPrefs={handleResetHudPrefs}
+        onCloseCustomizer={() => setHudCustomizing(false)}
         onJoystick={(x, y) => engineRef.current?.setJoystick(x, y)}
         onLookDelta={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
         onShootChange={(s) => engineRef.current?.setTouchShooting(s)}
@@ -694,9 +734,9 @@ export default function App() {
       />
 
       {/* Landscape Orientation Nudge on Narrow Portrait Mobile */}
-      {inActivePlay && isPortraitMobile && !dismissPortraitHint && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-xl bg-slate-950/90 border border-amber-400/50 text-xs font-semibold text-amber-200 flex items-center gap-3 shadow-lg">
-          <span>Rotate to landscape for best FPS view</span>
+      {inActivePlay && isPortraitMobile && !dismissPortraitHint && !hudCustomizing && (
+        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-lg bg-slate-950/85 border border-amber-400/45 text-[11px] font-semibold text-amber-200 flex items-center gap-2.5 shadow-lg whitespace-nowrap">
+          <span>Rotate to landscape for wider view</span>
           <button
             type="button"
             onClick={() => setDismissPortraitHint(true)}
@@ -751,11 +791,13 @@ export default function App() {
         muted={muted}
         musicEnabled={musicEnabled}
         touchMode={touchMode}
+        hudPrefs={hudPrefs}
         onChangeQuality={handleQualityChange}
         onChangeSensitivity={handleSensitivityChange}
         onToggleMute={handleToggleMute}
         onToggleMusic={handleToggleMusic}
         onChangeTouchMode={setTouchMode}
+        onUpdateHudPrefs={handleUpdateHudPrefs}
         onClose={() => setSettingsOpen(false)}
       />
     </div>

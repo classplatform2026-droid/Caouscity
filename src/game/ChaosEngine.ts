@@ -48,6 +48,7 @@ import {
   COASTER_LIFT_END_S,
   COASTER_SEAT_COUNT,
   COASTER_STATION,
+  COASTER_TRACK_LENGTH,
   RidesStateSnapshot,
   TOWER_POS,
   TOWER_SEAT_COUNT,
@@ -57,6 +58,27 @@ import {
   getCoasterSeatTransform,
   getTowerSeatTransform,
   stepRidesSimulation,
+  RAPIDS_SEAT_COUNT,
+  RAPIDS_STATION,
+  evaluateRapidsTrack,
+  getRapidsSeatTransform,
+  GameMode,
+  KART_CHECKPOINT_COUNT,
+  KART_COLOR_PRESETS,
+  KART_MAX_COUNT,
+  KART_MAX_SPEED,
+  KART_RADIUS,
+  KartInput,
+  KartPhysicsBody,
+  KartStateSnapshot,
+  RacePlayerProgress,
+  RaceStateSnapshot,
+  TRACK_CHECKPOINTS,
+  clampKartToCircuit,
+  createInitialRaceState,
+  queryTrackSurface,
+  resolveKartPairCollision,
+  stepKartPhysics,
 } from '../shared/gameConfig';
 import { buildBuildingsAndDoors, DoorVisual } from '../world/buildings';
 import { CityFeatures3DHandle, buildCityFeatures3D } from '../world/cityFeatures3D';
@@ -64,6 +86,8 @@ import { buildWorldLighting } from '../world/lighting';
 import { ParkVisualRefs, buildInteractivePark } from '../world/parkInteractive';
 import { AnimatedWorldProps, buildPropsAndLandmarks } from '../world/props';
 import { Rides3DHandle, buildRides3D } from '../world/rides3D';
+import { Rapids3DHandle, buildRapids3D } from '../world/rapids3D';
+import { KartCircuit3DHandle, buildKartCircuit3D } from '../world/kartTrack3D';
 import { buildRoadNetwork } from '../world/roads';
 import { buildTerrain } from '../world/terrain';
 import { buildVegetation } from '../world/vegetation';
@@ -81,6 +105,7 @@ import {
   createTargetDummy,
   createWeaponViewModel,
 } from './models';
+import { KartVisualRefs, createGoKartModel } from './kartModels';
 import { sound } from './sound';
 import { createContactShadowTexture, updateNameplateSprite } from './textures';
 
@@ -123,6 +148,24 @@ export interface LocalHudSnapshot {
   rideCountdown: number;
   rideThirdPerson: boolean;
   rideCanExit: boolean;
+  inKart: boolean;
+  kartId: string | null;
+  kartColorId: string | null;
+  kartSpeedKmh: number;
+  kartBoostFuel: number;
+  kartBoosting: boolean;
+  kartDrifting: boolean;
+  kartWrongWay: boolean;
+  isRaceMode: boolean;
+  racePhase: 'lobby' | 'countdown' | 'playing' | 'results';
+  raceLap: number;
+  raceTotalLaps: number;
+  racePosition: number;
+  raceTotalRacers: number;
+  raceElapsedMs: number;
+  raceCurrentLapMs: number;
+  raceBestLapMs: number | null;
+  raceStandings: RacePlayerProgress[];
 }
 
 export interface ChaosEngineCallbacks {
@@ -145,6 +188,23 @@ export interface ChaosEngineCallbacks {
   onParkInteractEmit?: (payload: Record<string, unknown>) => void;
   onCityInteractEmit?: (payload: Record<string, unknown>) => void;
   onRidesInteractEmit?: (payload: Record<string, unknown>) => void;
+  onKartInteractEmit?: (payload: Record<string, unknown>) => void;
+  onKartStateEmit?: (state: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    roll: number;
+    speed: number;
+    vx: number;
+    vz: number;
+    steer: number;
+    drifting: boolean;
+    boosting: boolean;
+    boostFuel: number;
+    sampleIdx: number;
+  }) => void;
   onOpenShop?: () => void;
   onOpenArcade?: (gameId: ArcadeGameId) => void;
   onHudUpdate: (hud: LocalHudSnapshot) => void;
@@ -244,7 +304,7 @@ export class ChaosEngine {
   private mode: 'menu' | 'multiplayer' | 'practice' | 'explore' = 'menu';
   private matchPhase: 'lobby' | 'countdown' | 'playing' | 'results' = 'lobby';
   private localPlayerId = '';
-  private currentGameMode: 'ffa' | 'team' | 'knockout' | 'slipper' = 'ffa';
+  private currentGameMode: GameMode = 'ffa';
 
   private playerPos = new THREE.Vector3(0, 0.2, 22);
   private playerVel = new THREE.Vector3();
@@ -291,6 +351,7 @@ export class ChaosEngine {
 
   // Modular Chaos City World Refs
   private waterTex!: THREE.CanvasTexture;
+  private waterNormalTex!: THREE.CanvasTexture;
   private shadowTex!: THREE.CanvasTexture;
   private clouds!: THREE.Group;
   private exhaustFan!: THREE.Group;
@@ -325,21 +386,93 @@ export class ChaosEngine {
   private wasGroundedPrev = true;
   private prevSkateSurfaceY = 0;
 
-  // Extreme Amusement Park Rides (Mega Roller Coaster & Free Fall Tower)
+  // Extreme Amusement Park Rides (Mega Roller Coaster, Free Fall Tower & Extreme Water Rapids)
   private ridesVisuals!: Rides3DHandle;
+  private rapidsVisuals!: Rapids3DHandle;
   private ridesState: RidesStateSnapshot = createInitialRidesState();
-  private localRideSeat: { ride: 'coaster' | 'tower'; seatIndex: number } | null = null;
+  private localRideSeat: { ride: 'coaster' | 'tower' | 'rapids'; seatIndex: number } | null = null;
   private rideThirdPerson = false;
   private rideLookOffsetYaw = 0;
   private rideLookOffsetPitch = 0;
   private coasterSInterp = 0;
   private towerHeightInterp = TOWER_POS.minHeight;
+  private rapidsInterp = {
+    x: RAPIDS_STATION.dockCenterX,
+    y: RAPIDS_STATION.dockCenterY + 0.04,
+    z: RAPIDS_STATION.dockCenterZ,
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    speed: 0,
+    vx: 0,
+    vz: 0,
+    inTunnel: false,
+    inWaterfall: false,
+    inWhirlpool: false,
+    splashIntensity: 0,
+    bumpIntensity: 0,
+  };
   private localThirdPersonAvatar: PlayerVisualRefs | null = null;
   private lastLiftClickAt = 0;
   private lastWindSfxAt = 0;
   private lastScreamSfxAt = 0;
   private lastCoasterHazardId: string | null = null;
   private lastCoasterHitAt = 0;
+
+  // Mega Go-Kart Racing Circuit & Karts
+  private circuitVisuals!: KartCircuit3DHandle;
+  private kartVisuals: KartVisualRefs[] = [];
+  private raceState: RaceStateSnapshot = createInitialRaceState();
+  private localKartId: string | null = null;
+  private localKartBody: KartPhysicsBody = {
+    x: 71,
+    y: 0.08,
+    z: -21,
+    yaw: -Math.PI * 0.5,
+    pitch: 0,
+    roll: 0,
+    vx: 0,
+    vz: 0,
+    speed: 0,
+    steer: 0,
+    drifting: false,
+    boosting: false,
+    boostFuel: 100,
+    padBoostUntil: 0,
+    lastSampleIdx: 0,
+    wrongWay: false,
+    hitWall: false,
+    hitBoostPad: false,
+    driftCharge: 0,
+    onKerb: false,
+    braking: false,
+    accelPitch: 0,
+  };
+  private kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
+  private kartCamPos = new THREE.Vector3(78, 3.5, 10);
+  private kartCamLook = new THREE.Vector3(78, 1.0, 0);
+  private kartCamInitialized = false;
+  private kartCamDistSmooth = 5.4;
+  private kartCamHeightSmooth = 2.4;
+  private kartLookOffsetYaw = 0;
+  private kartVisualInterp: Array<{ x: number; y: number; z: number; yaw: number; pitch: number; roll: number; init: boolean }> = [];
+  private lastKartEmitAt = 0;
+  private lastKartBumpAt = 0;
+  private lastKartBoostAt = 0;
+  private wasBoostingPrev = false;
+  private raceCountdownRemaining = 0;
+  private prevReportedLap = 1;
+  private prevReportedFinished = false;
+  private localExploreLap = {
+    active: false,
+    lap: 1,
+    nextCheckpoint: 0,
+    passedInLap: 0,
+    lapStartMs: 0,
+    raceStartMs: 0,
+    bestLapMs: null as number | null,
+    prevS: 0,
+  };
 
   private projectilePool: PooledProjectile[] = [];
   private particlePool: Particle[] = [];
@@ -378,7 +511,7 @@ export class ChaosEngine {
       75,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.1,
-      280
+      1100
     );
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
@@ -406,17 +539,33 @@ export class ChaosEngine {
 
     const terrainRefs = buildTerrain(this.scene, maxAniso);
     this.waterTex = terrainRefs.waterTex;
+    this.waterNormalTex = terrainRefs.waterNormalTex;
 
     buildRoadNetwork(this.scene, maxAniso);
     const bldRefs = buildBuildingsAndDoors(this.scene, maxAniso);
     this.doors = bldRefs.doors;
     this.exhaustFan = bldRefs.exhaustFan;
-    buildVegetation(this.scene);
+    buildVegetation(this.scene, maxAniso);
     this.worldProps = buildPropsAndLandmarks(this.scene, maxAniso, this.shadowTex);
     this.parkVisuals = buildInteractivePark(this.scene, maxAniso);
     this.cityVisuals = buildCityFeatures3D(this.scene, maxAniso);
     this.ridesVisuals = buildRides3D(this.scene, maxAniso);
+    this.rapidsVisuals = buildRapids3D(this.scene, maxAniso, this.isSoftwareGl);
+    this.circuitVisuals = buildKartCircuit3D(this.scene, maxAniso);
+    this.kartVisuals = [];
+    for (let i = 0; i < KART_MAX_COUNT; i++) {
+      const preset = KART_COLOR_PRESETS[i % KART_COLOR_PRESETS.length];
+      const kv = createGoKartModel(preset.body, preset.accent, this.shadowTex, i + 1);
+      const initK = this.raceState.karts[i];
+      if (initK) {
+        kv.root.position.set(initK.x, initK.y, initK.z);
+        kv.root.rotation.set(0, initK.yaw, 0);
+      }
+      this.scene.add(kv.root);
+      this.kartVisuals.push(kv);
+    }
     this.camera.add(this.ridesVisuals.windGroup);
+    this.camera.add(this.rapidsVisuals.dropletGroup);
     this.localThirdPersonAvatar = createPlayerModel('You', '#FACC15', this.shadowTex);
     this.localThirdPersonAvatar.root.visible = false;
     this.scene.add(this.localThirdPersonAvatar.root);
@@ -624,6 +773,12 @@ export class ChaosEngine {
     this.rideThirdPerson = false;
     this.rideLookOffsetYaw = 0;
     this.rideLookOffsetPitch = 0;
+    this.localKartId = null;
+    this.kartCamInitialized = false;
+    this.kartLookOffsetYaw = 0;
+    this.kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
+    sound.updateKartEngine(false, 0, false, false);
+    sound.updateRapidsAudio(false, 0, false, false);
     if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
     if (this.parkState.ball.holderId === this.localPlayerId) {
       this.parkState.ball.holderId = null;
@@ -633,6 +788,12 @@ export class ChaosEngine {
     }
     for (const b of this.cityState.skateboards) {
       if (b.riderId === this.localPlayerId) b.riderId = null;
+    }
+    for (const k of this.raceState.karts) {
+      if (k.driverId === this.localPlayerId) {
+        k.driverId = null;
+        k.driverName = null;
+      }
     }
     for (const w of WEAPON_ORDER) {
       this.ammo[w] = WEAPONS[w].maxAmmo;
@@ -647,6 +808,11 @@ export class ChaosEngine {
     this.localSkateboardId = null;
     this.localRideSeat = null;
     this.rideThirdPerson = false;
+    this.localKartId = null;
+    this.kartCamInitialized = false;
+    this.kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
+    sound.updateKartEngine(false, 0, false, false);
+    sound.updateRapidsAudio(false, 0, false, false);
     this.overlayOpen = false;
     if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
     this.clearPracticeDummies();
@@ -660,6 +826,7 @@ export class ChaosEngine {
   public startExploreMode() {
     this.mode = 'explore';
     this.matchPhase = 'playing';
+    this.currentGameMode = 'ffa';
     this.localPlayerId = 'local-explorer';
     this.weaponMount.visible = false;
     this.clearRemotePlayers();
@@ -667,8 +834,25 @@ export class ChaosEngine {
     this.parkState = createInitialParkState();
     this.cityState = createInitialCityFeaturesState();
     this.ridesState = createInitialRidesState();
+    this.raceState = createInitialRaceState(3);
+    this.localExploreLap = {
+      active: false,
+      lap: 1,
+      nextCheckpoint: 0,
+      passedInLap: 0,
+      lapStartMs: 0,
+      raceStartMs: 0,
+      bestLapMs: null,
+      prevS: 0,
+    };
     this.coasterSInterp = 0;
     this.towerHeightInterp = TOWER_POS.minHeight;
+    this.rapidsInterp.x = this.ridesState.rapids.raft.x;
+    this.rapidsInterp.y = this.ridesState.rapids.raft.y;
+    this.rapidsInterp.z = this.ridesState.rapids.raft.z;
+    this.rapidsInterp.yaw = this.ridesState.rapids.raft.yaw;
+    this.rapidsInterp.pitch = 0;
+    this.rapidsInterp.roll = 0;
     this.localCoins = 100;
     this.localSeatId = null;
     this.localSkateboardId = null;
@@ -695,8 +879,25 @@ export class ChaosEngine {
     this.parkState = createInitialParkState();
     this.cityState = createInitialCityFeaturesState();
     this.ridesState = createInitialRidesState();
+    this.raceState = createInitialRaceState(3);
+    this.localExploreLap = {
+      active: false,
+      lap: 1,
+      nextCheckpoint: 0,
+      passedInLap: 0,
+      lapStartMs: 0,
+      raceStartMs: 0,
+      bestLapMs: null,
+      prevS: 0,
+    };
     this.coasterSInterp = 0;
     this.towerHeightInterp = TOWER_POS.minHeight;
+    this.rapidsInterp.x = this.ridesState.rapids.raft.x;
+    this.rapidsInterp.y = this.ridesState.rapids.raft.y;
+    this.rapidsInterp.z = this.ridesState.rapids.raft.z;
+    this.rapidsInterp.yaw = this.ridesState.rapids.raft.yaw;
+    this.rapidsInterp.pitch = 0;
+    this.rapidsInterp.roll = 0;
     this.localCoins = 100;
     this.localSeatId = null;
     this.localSkateboardId = null;
@@ -763,20 +964,24 @@ export class ChaosEngine {
   public syncMultiplayerState(
     localId: string,
     phase: 'lobby' | 'countdown' | 'playing' | 'results',
-    gameMode: 'ffa' | 'team' | 'knockout' | 'slipper',
+    gameMode: GameMode,
     players: PlayerSnapshot[],
     serverTime: number,
     doorsState?: Record<string, boolean>,
     parkState?: ParkStateSnapshot,
     cityState?: CityFeaturesStateSnapshot,
-    ridesState?: RidesStateSnapshot
+    ridesState?: RidesStateSnapshot,
+    raceState?: RaceStateSnapshot,
+    countdownRemaining = 0
   ) {
     this.mode = 'multiplayer';
     this.matchPhase = phase;
     this.localPlayerId = localId;
     this.currentGameMode = gameMode;
+    this.raceCountdownRemaining = countdownRemaining;
     this.serverTimeOffsetMs = serverTime - Date.now();
-    this.weaponMount.visible = phase === 'playing' || phase === 'countdown';
+    this.weaponMount.visible =
+      gameMode !== 'race' && !this.localKartId && (phase === 'playing' || phase === 'countdown');
     this.clearPracticeDummies();
 
     if (doorsState) {
@@ -831,6 +1036,7 @@ export class ChaosEngine {
     }
 
     if (ridesState) {
+      const prevRapids = this.ridesState.rapids;
       this.ridesState = {
         coaster: {
           ...ridesState.coaster,
@@ -840,8 +1046,17 @@ export class ChaosEngine {
           ...ridesState.tower,
           seats: { ...ridesState.tower.seats },
         },
+        rapids: ridesState.rapids
+          ? {
+              simTime: ridesState.rapids.simTime,
+              raft: {
+                ...ridesState.rapids.raft,
+                seats: { ...ridesState.rapids.raft.seats },
+              },
+            }
+          : prevRapids,
       };
-      let foundRide: { ride: 'coaster' | 'tower'; seatIndex: number } | null = null;
+      let foundRide: { ride: 'coaster' | 'tower' | 'rapids'; seatIndex: number } | null = null;
       for (const [sid, pid] of Object.entries(this.ridesState.coaster.seats)) {
         if (pid === localId) {
           foundRide = { ride: 'coaster', seatIndex: Number(sid.split('-')[1]) || 0 };
@@ -856,10 +1071,104 @@ export class ChaosEngine {
           }
         }
       }
+      if (!foundRide) {
+        for (const [sid, pid] of Object.entries(this.ridesState.rapids.raft.seats)) {
+          if (pid === localId) {
+            foundRide = { ride: 'rapids', seatIndex: Number(sid.split('-')[1]) || 0 };
+            break;
+          }
+        }
+      }
       if (!foundRide && this.localRideSeat) {
         this.rideThirdPerson = false;
       }
       this.localRideSeat = foundRide;
+    }
+
+    if (raceState) {
+      const prevKartId = this.localKartId;
+      const driven = raceState.karts.find((k) => k.driverId === localId) ?? null;
+      const nextKartId = driven ? driven.id : null;
+
+      this.raceState = {
+        ...raceState,
+        karts: raceState.karts.map((k) => {
+          if (nextKartId && k.id === nextKartId && prevKartId === nextKartId && phase === 'playing') {
+            return {
+              ...k,
+              x: this.localKartBody.x,
+              y: this.localKartBody.y,
+              z: this.localKartBody.z,
+              yaw: this.localKartBody.yaw,
+              pitch: this.localKartBody.pitch,
+              roll: this.localKartBody.roll,
+              speed: this.localKartBody.speed,
+              vx: this.localKartBody.vx,
+              vz: this.localKartBody.vz,
+              steer: this.localKartBody.steer,
+              drifting: this.localKartBody.drifting,
+              boosting: this.localKartBody.boosting,
+              boostFuel: this.localKartBody.boostFuel,
+            };
+          }
+          return { ...k };
+        }),
+        standings: raceState.standings.map((s) => ({ ...s, lapTimesMs: [...s.lapTimesMs] })),
+      };
+
+      if (driven && (prevKartId !== nextKartId || phase === 'countdown')) {
+        const q = queryTrackSurface(driven.x, driven.y, driven.z);
+        this.localKartBody = {
+          x: driven.x,
+          y: driven.y,
+          z: driven.z,
+          yaw: driven.yaw,
+          pitch: driven.pitch,
+          roll: driven.roll,
+          vx: driven.vx,
+          vz: driven.vz,
+          speed: driven.speed,
+          steer: driven.steer,
+          drifting: driven.drifting,
+          boosting: driven.boosting,
+          boostFuel: driven.boostFuel,
+          padBoostUntil: 0,
+          lastSampleIdx: q.sample.idx,
+          wrongWay: false,
+          hitWall: false,
+          hitBoostPad: false,
+          driftCharge: 0,
+          onKerb: false,
+          braking: false,
+          accelPitch: 0,
+        };
+        if (prevKartId !== nextKartId) {
+          this.kartCamInitialized = false;
+          this.kartCamDistSmooth = 5.4;
+          this.kartCamHeightSmooth = 2.4;
+          this.kartLookOffsetYaw = 0;
+        }
+        if (phase === 'countdown') {
+          this.prevReportedLap = 1;
+          this.prevReportedFinished = false;
+        }
+      }
+      this.localKartId = nextKartId;
+
+      const myProg = raceState.standings.find((s) => s.playerId === localId);
+      if (myProg) {
+        if (myProg.lap > this.prevReportedLap && !myProg.finished) {
+          this.prevReportedLap = myProg.lap;
+          const isFinal = myProg.lap === raceState.totalLaps;
+          sound.playKartLap(isFinal);
+          this.showTrickBanner(isFinal ? 'FINAL LAP!' : `LAP ${myProg.lap} / ${raceState.totalLaps}`);
+        }
+        if (myProg.finished && !this.prevReportedFinished) {
+          this.prevReportedFinished = true;
+          sound.playRaceFinish();
+          this.showTrickBanner(`FINISH! P${myProg.rank}`);
+        }
+      }
     }
 
     const activeIds = new Set<string>();
@@ -880,7 +1189,7 @@ export class ChaosEngine {
         if (this.reloadEndAt === 0) {
           this.ammo[this.currentWeapon] = p.ammo[this.currentWeapon] ?? this.ammo[this.currentWeapon];
         }
-        if (phase === 'countdown' || (!wasAlive && p.alive)) {
+        if ((phase === 'countdown' && !this.localKartId) || (!wasAlive && p.alive)) {
           this.playerPos.set(p.x, Math.max(p.y, getTerrainHeightAt(p.x, p.z)), p.z);
           this.playerVel.set(0, 0, 0);
           this.grounded = false;
@@ -989,8 +1298,124 @@ export class ChaosEngine {
       this.rideLookOffsetPitch = THREE.MathUtils.clamp(this.rideLookOffsetPitch - dy * scale, -0.95, 0.95);
       return;
     }
+    if (this.localKartId) {
+      this.kartLookOffsetYaw = THREE.MathUtils.clamp(this.kartLookOffsetYaw - dx * scale, -1.5, 1.5);
+      return;
+    }
     this.yaw -= dx * scale;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * scale, -1.42, 1.42);
+  }
+
+  public setKartTouchInput(
+    patch: Partial<{ steer: number; throttle: number; brake: number; handbrake: boolean; boost: boolean }>
+  ) {
+    this.kartTouchInput = { ...this.kartTouchInput, ...patch };
+  }
+
+  public enterKart(kartId: string) {
+    const kart = this.raceState.karts.find((k) => k.id === kartId);
+    if (!kart) return;
+    if (kart.driverId && kart.driverId !== this.localPlayerId) return;
+    if (this.localSkateboardId) this.dismountSkateboard();
+    if (this.localSeatId) this.exitSeat(false);
+
+    this.localKartId = kart.id;
+    kart.driverId = this.localPlayerId;
+    kart.driverName = 'You';
+    const q = queryTrackSurface(kart.x, kart.y, kart.z);
+    this.localKartBody = {
+      x: kart.x,
+      y: kart.y,
+      z: kart.z,
+      yaw: kart.yaw,
+      pitch: kart.pitch,
+      roll: kart.roll,
+      vx: kart.vx,
+      vz: kart.vz,
+      speed: kart.speed,
+      steer: kart.steer,
+      drifting: kart.drifting,
+      boosting: kart.boosting,
+      boostFuel: kart.boostFuel,
+      padBoostUntil: 0,
+      lastSampleIdx: q.sample.idx,
+      wrongWay: false,
+      hitWall: false,
+      hitBoostPad: false,
+      driftCharge: 0,
+      onKerb: false,
+      braking: false,
+      accelPitch: 0,
+    };
+    this.kartCamInitialized = false;
+    this.kartCamDistSmooth = 5.4;
+    this.kartCamHeightSmooth = 2.4;
+    this.kartLookOffsetYaw = 0;
+    this.kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
+    this.weaponMount.visible = false;
+
+    if (this.mode !== 'multiplayer') {
+      const now = Date.now();
+      this.localExploreLap = {
+        active: true,
+        lap: 1,
+        nextCheckpoint: 0,
+        passedInLap: 0,
+        lapStartMs: now,
+        raceStartMs: now,
+        bestLapMs: this.localExploreLap.bestLapMs,
+        prevS: q.sample.s,
+      };
+    }
+
+    sound.playKartEnter();
+    this.showTrickBanner('Go-Kart Ready!');
+    if (this.mode === 'multiplayer') {
+      this.callbacks.onKartInteractEmit?.({ kind: 'enter', kartId: kart.id });
+    }
+  }
+
+  public exitKart() {
+    if (!this.localKartId) return;
+    if (this.mode === 'multiplayer' && this.currentGameMode === 'race') return;
+
+    const kart = this.raceState.karts.find((k) => k.id === this.localKartId);
+    if (kart) {
+      kart.driverId = null;
+      kart.driverName = null;
+      kart.speed = 0;
+      kart.vx = 0;
+      kart.vz = 0;
+      kart.drifting = false;
+      kart.boosting = false;
+      const sideX = Math.cos(kart.yaw);
+      const sideZ = -Math.sin(kart.yaw);
+      const worldTimeSec = (Date.now() + this.serverTimeOffsetMs) / 1000;
+      const resolved = resolveStaticOverlap(
+        kart.x - sideX * 1.9,
+        kart.y,
+        kart.z - sideZ * 1.9,
+        worldTimeSec,
+        this.buildDoorClosedMask(),
+        true
+      );
+      this.playerPos.set(resolved.x, resolved.y, resolved.z);
+    }
+
+    this.localKartId = null;
+    this.kartCamInitialized = false;
+    this.kartCamDistSmooth = 5.4;
+    this.kartCamHeightSmooth = 2.4;
+    this.kartLookOffsetYaw = 0;
+    this.kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
+    this.playerVel.set(0, 0, 0);
+    this.grounded = true;
+    sound.updateKartEngine(false, 0, false, false);
+    sound.playSit();
+
+    if (this.mode === 'multiplayer') {
+      this.callbacks.onKartInteractEmit?.({ kind: 'exit' });
+    }
   }
 
   public triggerJump() {
@@ -1012,6 +1437,7 @@ export class ChaosEngine {
       this.mouseDown = false;
       this.touchShooting = false;
       this.draggingLook = false;
+      this.kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
       if (document.pointerLockElement === this.renderer.domElement) {
         try {
           document.exitPointerLock?.();
@@ -1318,6 +1744,19 @@ export class ChaosEngine {
         this.ridesState.tower.phaseTimer = 0.95;
         this.handleRidesSfx({ kind: 'tower_lock' });
       }
+    } else if (this.localRideSeat.ride === 'rapids' && this.ridesState.rapids.raft.phase === 'boarding') {
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'rapids_launch' });
+      } else {
+        const start = evaluateRapidsTrack(0);
+        const r = this.ridesState.rapids.raft;
+        r.phase = 'running';
+        r.boardingRemaining = 0;
+        r.vx = start.tangent.x * 6.5;
+        r.vy = start.tangent.y * 6.5;
+        r.vz = start.tangent.z * 6.5;
+        this.handleRidesSfx({ kind: 'rapids_launch' });
+      }
     }
   }
 
@@ -1362,6 +1801,34 @@ export class ChaosEngine {
       if (this.localRideSeat?.ride === 'tower') {
         this.showTrickBanner('Survived Chaos Drop!');
       }
+    } else if (data.kind === 'rapids_launch') {
+      sound.playRapidsSplash(0.9);
+      if (this.localRideSeat?.ride === 'rapids') {
+        this.showTrickBanner('EXTREME RAPIDS LAUNCHED!');
+      }
+    } else if (data.kind === 'rapids_drop') {
+      sound.playRapidsSplash(1.2);
+      sound.playFunnyScream(1.12);
+      if (this.localRideSeat?.ride === 'rapids') {
+        this.cameraShake = Math.max(this.cameraShake, 0.24);
+        this.showTrickBanner('MEGA PLUNGE CHUTE!!');
+      }
+    } else if (data.kind === 'rapids_waterfall') {
+      sound.playRapidsSplash(1.0);
+      if (this.localRideSeat?.ride === 'rapids') {
+        this.showTrickBanner('SPLASH ZONE WATERFALL!');
+      }
+    } else if (data.kind === 'rapids_bump') {
+      sound.playRapidsBump(0.85);
+      if (this.localRideSeat?.ride === 'rapids') {
+        this.cameraShake = Math.max(this.cameraShake, 0.14);
+      }
+    } else if (data.kind === 'rapids_finish') {
+      sound.playRapidsSplash(0.75);
+      sound.playRideLatch();
+      if (this.localRideSeat?.ride === 'rapids') {
+        this.showTrickBanner('Rapids Run Complete! Safely Docked');
+      }
     }
   }
 
@@ -1402,8 +1869,24 @@ export class ChaosEngine {
     itemUid?: string;
     boardId?: string;
     arcadeId?: ArcadeGameId;
+    kartId?: string;
   } | null {
     if (this.slidingActive || this.overlayOpen) return null;
+
+    if (this.localKartId) {
+      if (this.mode === 'multiplayer' && this.currentGameMode === 'race') {
+        return {
+          kind: 'occupied',
+          prompt: 'WASD Drive · Space Drift · Shift Nitro Boost',
+          actionLabel: null,
+        };
+      }
+      return {
+        kind: 'kart_exit',
+        prompt: 'WASD Drive · Space Drift · Shift Boost · Press E Exit Kart',
+        actionLabel: 'Exit Kart',
+      };
+    }
 
     if (this.localRideSeat) {
       if (this.localRideSeat.ride === 'coaster') {
@@ -1427,7 +1910,7 @@ export class ChaosEngine {
           prompt: 'Hang On! Press V to Switch Camera',
           actionLabel: null,
         };
-      } else {
+      } else if (this.localRideSeat.ride === 'tower') {
         const ph = this.ridesState.tower.phase;
         if (ph === 'boarding') {
           return {
@@ -1448,6 +1931,27 @@ export class ChaosEngine {
           prompt: 'Hold Tight! Press V to Switch Camera',
           actionLabel: null,
         };
+      } else {
+        const ph = this.ridesState.rapids.raft.phase;
+        if (ph === 'boarding') {
+          return {
+            kind: 'rapids_exit',
+            prompt: 'Press E Exit · F Launch Now · V Camera',
+            actionLabel: 'Exit Raft',
+          };
+        }
+        if (ph === 'exiting') {
+          return {
+            kind: 'rapids_exit',
+            prompt: 'Docked Safely! Press E to Exit · V Camera',
+            actionLabel: 'Exit Raft',
+          };
+        }
+        return {
+          kind: 'occupied',
+          prompt: 'Riding Rapids! Press V to Switch Camera',
+          actionLabel: null,
+        };
       }
     }
 
@@ -1460,6 +1964,36 @@ export class ChaosEngine {
         return { kind: 'stand', prompt: 'W/S to Bounce · Press E or Space to Exit', actionLabel: 'Exit' };
       }
       return { kind: 'stand', prompt: 'Press E or Space to Stand Up', actionLabel: 'Stand' };
+    }
+
+    // Go-Kart Mount in Paddock or Track
+    let nearestKart: { id: string; occupiedBy: string | null; dist: number } | null = null;
+    for (const k of this.raceState.karts) {
+      const dist = Math.hypot(this.playerPos.x - k.x, this.playerPos.z - k.z);
+      if (dist < 3.8 && Math.abs(this.playerPos.y - k.y) < 2.4) {
+        if (!nearestKart || dist < nearestKart.dist) {
+          nearestKart = {
+            id: k.id,
+            occupiedBy: k.driverId && k.driverId !== this.localPlayerId ? (k.driverName || 'Racer') : null,
+            dist,
+          };
+        }
+      }
+    }
+    if (nearestKart) {
+      if (nearestKart.occupiedBy) {
+        return {
+          kind: 'occupied',
+          prompt: `Go-Kart Driven by ${nearestKart.occupiedBy}`,
+          actionLabel: null,
+        };
+      }
+      return {
+        kind: 'kart_enter',
+        kartId: nearestKart.id,
+        prompt: 'Press E to Drive Go-Kart',
+        actionLabel: 'Drive',
+      };
     }
 
     // Mega Roller Coaster Station Boarding
@@ -1515,6 +2049,34 @@ export class ChaosEngine {
         kind: 'tower_board',
         prompt: `Press E to Board Chaos Drop Tower (${openSeats}/${TOWER_SEAT_COUNT} seats free)`,
         actionLabel: 'Board Tower',
+      };
+    }
+
+    // Extreme Water Rapids Boarding Dock (West Canyon Plaza)
+    if (
+      Math.hypot(this.playerPos.x - RAPIDS_STATION.interactX, this.playerPos.z - RAPIDS_STATION.interactZ) < 6.4 &&
+      Math.abs(this.playerPos.y - RAPIDS_STATION.interactY) < 2.6
+    ) {
+      const r = this.ridesState.rapids.raft;
+      const openSeats = RAPIDS_SEAT_COUNT - Object.keys(r.seats).length;
+      if (r.phase === 'running') {
+        return {
+          kind: 'occupied',
+          prompt: 'Rapids Raft on River — Wait at Dock',
+          actionLabel: null,
+        };
+      }
+      if (openSeats <= 0) {
+        return {
+          kind: 'occupied',
+          prompt: `Rapids Raft Full (${RAPIDS_SEAT_COUNT}/${RAPIDS_SEAT_COUNT})`,
+          actionLabel: null,
+        };
+      }
+      return {
+        kind: 'rapids_board',
+        prompt: `Press E to Board Water Rapids Raft (${openSeats}/${RAPIDS_SEAT_COUNT} seats free)`,
+        actionLabel: 'Board Raft',
       };
     }
 
@@ -1805,6 +2367,16 @@ export class ChaosEngine {
     const ctx = this.getContextInteraction();
     if (!ctx || ctx.kind === 'occupied') return;
 
+    if (ctx.kind === 'kart_enter' && ctx.kartId) {
+      this.enterKart(ctx.kartId);
+      return;
+    }
+
+    if (ctx.kind === 'kart_exit') {
+      this.exitKart();
+      return;
+    }
+
     if (ctx.kind === 'coaster_board') {
       if (this.localSkateboardId) this.dismountSkateboard();
       const c = this.ridesState.coaster;
@@ -1912,6 +2484,61 @@ export class ChaosEngine {
       return;
     }
 
+    if (ctx.kind === 'rapids_board') {
+      if (this.localSkateboardId) this.dismountSkateboard();
+      const r = this.ridesState.rapids.raft;
+      if (r.phase !== 'boarding' && r.phase !== 'exiting') return;
+      let chosenIdx = -1;
+      for (let i = 0; i < RAPIDS_SEAT_COUNT; i++) {
+        if (!r.seats[`rapids-${i}`]) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      if (chosenIdx < 0) return;
+      this.localRideSeat = { ride: 'rapids', seatIndex: chosenIdx };
+      this.rideThirdPerson = false;
+      this.rideLookOffsetYaw = 0;
+      this.rideLookOffsetPitch = 0;
+      r.seats[`rapids-${chosenIdx}`] = this.localPlayerId;
+      if (r.phase === 'exiting') {
+        r.phase = 'boarding';
+        r.exitingRemaining = 0;
+        r.boardingRemaining = 6.0;
+      } else if (r.boardingRemaining <= 0) {
+        r.boardingRemaining = 6.0;
+      }
+      const tf = getRapidsSeatTransform(chosenIdx, this.rapidsInterp);
+      this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+      this.playerVel.set(0, 0, 0);
+      sound.playRideLatch();
+      this.showTrickBanner(`Rapids Seat #${chosenIdx + 1} Ready!`);
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'rapids_board' });
+      }
+      return;
+    }
+
+    if (ctx.kind === 'rapids_exit') {
+      const r = this.ridesState.rapids.raft;
+      if (r.phase !== 'boarding' && r.phase !== 'exiting') return;
+      for (const [sid, pid] of Object.entries(r.seats)) {
+        if (pid === this.localPlayerId) delete r.seats[sid];
+      }
+      this.localRideSeat = null;
+      this.rideThirdPerson = false;
+      sound.updateRapidsAudio(false, 0, false, false);
+      if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
+      this.playerPos.set(RAPIDS_STATION.exitX, RAPIDS_STATION.exitY, RAPIDS_STATION.exitZ);
+      this.playerVel.set(0, 0, 0);
+      this.grounded = true;
+      sound.playSit();
+      if (this.mode === 'multiplayer') {
+        this.callbacks.onRidesInteractEmit?.({ kind: 'rapids_exit' });
+      }
+      return;
+    }
+
     if (ctx.kind === 'skate_dismount') {
       this.dismountSkateboard();
       return;
@@ -1972,7 +2599,7 @@ export class ChaosEngine {
         const worldTimeSec = (Date.now() + this.serverTimeOffsetMs) / 1000;
         const mask = this.buildDoorClosedMask();
         mask[door.def.id] = true;
-        const pushed = resolveStaticOverlap(this.playerPos.x, this.playerPos.y, this.playerPos.z, worldTimeSec, mask);
+        const pushed = resolveStaticOverlap(this.playerPos.x, this.playerPos.y, this.playerPos.z, worldTimeSec, mask, true);
         this.playerPos.set(pushed.x, pushed.y, pushed.z);
       }
       return;
@@ -2154,6 +2781,7 @@ export class ChaosEngine {
     this.mouseDown = false;
     this.touchShooting = false;
     this.draggingLook = false;
+    this.kartTouchInput = { steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false };
   };
 
   private onPointerLockChange = () => {
@@ -2188,6 +2816,10 @@ export class ChaosEngine {
         this.rideLookOffsetPitch = THREE.MathUtils.clamp(this.rideLookOffsetPitch - e.movementY * scale, -0.95, 0.95);
         return;
       }
+      if (this.localKartId) {
+        this.kartLookOffsetYaw = THREE.MathUtils.clamp(this.kartLookOffsetYaw - e.movementX * scale, -1.5, 1.5);
+        return;
+      }
       this.yaw -= e.movementX * scale;
       this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * scale, -1.42, 1.42);
     } else if (this.draggingLook) {
@@ -2207,7 +2839,9 @@ export class ChaosEngine {
 
     if (e.code === 'Space') {
       e.preventDefault();
-      this.jumpBufferTimer = 0.14;
+      if (!this.localKartId) {
+        this.jumpBufferTimer = 0.14;
+      }
     } else if (e.code === 'KeyE') {
       this.triggerInteractDoor();
     } else if (e.code === 'KeyV') {
@@ -2238,7 +2872,7 @@ export class ChaosEngine {
   };
 
   private tryShoot(now: number) {
-    if (this.matchPhase !== 'playing' || !this.alive || this.overlayOpen) return;
+    if (this.matchPhase !== 'playing' || !this.alive || this.overlayOpen || this.localKartId) return;
     if (this.parkState.ball.holderId === this.localPlayerId) {
       if (now - this.lastFireAt > 350) {
         this.lastFireAt = now;
@@ -2346,20 +2980,229 @@ export class ChaosEngine {
         });
       }
     }
+    for (const k of this.raceState.karts) {
+      if (k.id === this.localKartId) continue;
+      actors.push({
+        x: k.x,
+        y: k.y,
+        z: k.z,
+        r: KART_RADIUS + 0.06,
+        h: 1.25,
+      });
+    }
     return actors;
   }
 
-  private resolvePhysics(dt: number, worldTimeSec: number) {
-    if (this.matchPhase !== 'playing' || !this.alive) return;
+  private buildKartInput(): KartInput {
+    if (this.overlayOpen) {
+      return { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false };
+    }
+    const kbThrottle = this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0;
+    const kbBrake = this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0;
+    const kbSteer =
+      (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) -
+      (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0);
+    const kbHandbrake = Boolean(this.keys['Space']);
+    const kbBoost = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+    return {
+      throttle: THREE.MathUtils.clamp(kbThrottle + this.kartTouchInput.throttle, 0, 1),
+      brake: THREE.MathUtils.clamp(kbBrake + this.kartTouchInput.brake, 0, 1),
+      steer: THREE.MathUtils.clamp(kbSteer + this.kartTouchInput.steer, -1, 1),
+      handbrake: kbHandbrake || this.kartTouchInput.handbrake,
+      boost: kbBoost || this.kartTouchInput.boost,
+    };
+  }
 
-    // 0. Seated on Mega Roller Coaster or Free Fall Tower (locked cleanly to seat)
+  private stepLocalExploreLap(kart: KartStateSnapshot, nowMs: number) {
+    const q = queryTrackSurface(kart.x, kart.y, kart.z, this.localKartBody.lastSampleIdx);
+    const lapState = this.localExploreLap;
+    if (!lapState.active) return;
+
+    const cp = TRACK_CHECKPOINTS[lapState.nextCheckpoint];
+    if (cp && Math.hypot(kart.x - cp.x, kart.z - cp.z) <= cp.radius + 3.5 && Math.abs(kart.y - cp.y) < 5.0) {
+      lapState.nextCheckpoint = (lapState.nextCheckpoint + 1) % KART_CHECKPOINT_COUNT;
+      lapState.passedInLap += 1;
+    }
+
+    const wrappedFinish = lapState.prevS > 0.88 && q.sample.s < 0.14;
+    lapState.prevS = q.sample.s;
+
+    if (lapState.passedInLap >= KART_CHECKPOINT_COUNT && wrappedFinish) {
+      const lapMs = nowMs - lapState.lapStartMs;
+      if (lapState.bestLapMs === null || lapMs < lapState.bestLapMs) {
+        lapState.bestLapMs = lapMs;
+      }
+      lapState.lap += 1;
+      lapState.nextCheckpoint = 0;
+      lapState.passedInLap = 0;
+      lapState.lapStartMs = nowMs;
+      this.localCoins += 15;
+      sound.playKartLap(false);
+      this.showTrickBanner(`LAP COMPLETE! ${(lapMs / 1000).toFixed(2)}s (+15 Coins)`);
+    }
+  }
+
+  private resolvePhysics(dt: number, worldTimeSec: number) {
+    if (this.matchPhase === 'countdown' && this.localKartId && this.alive) {
+      const kart = this.raceState.karts.find((k) => k.id === this.localKartId);
+      if (kart) {
+        const input = this.buildKartInput();
+        stepKartPhysics(this.localKartBody, input, dt, Date.now(), false);
+        kart.steer = this.localKartBody.steer;
+        kart.y = this.localKartBody.y;
+        this.playerPos.set(kart.x, kart.y + 0.15, kart.z);
+        this.yaw = kart.yaw;
+      }
+      sound.updateKartEngine(true, 0.05, false, false);
+      return;
+    }
+
+    if (this.matchPhase !== 'playing' || !this.alive) {
+      sound.updateKartEngine(false, 0, false, false);
+      return;
+    }
+
+    // 0a. Driving a Go-Kart
+    if (this.localKartId) {
+      const kart = this.raceState.karts.find((k) => k.id === this.localKartId);
+      if (!kart) {
+        this.localKartId = null;
+        sound.updateKartEngine(false, 0, false, false);
+      } else {
+        const nowMs = Date.now();
+        const perfNow = performance.now();
+        const input = this.buildKartInput();
+        stepKartPhysics(this.localKartBody, input, dt, nowMs, true);
+
+        // Kart-to-kart collisions against other karts + post-impact circuit clamp
+        let anyKartBumped = false;
+        for (const other of this.raceState.karts) {
+          if (other.id === kart.id) continue;
+          const bumped = resolveKartPairCollision(this.localKartBody, other);
+          const distAfter = Math.hypot(this.localKartBody.x - other.x, this.localKartBody.z - other.z);
+          if (bumped || distAfter < KART_RADIUS * 2.15) {
+            anyKartBumped = true;
+            if (this.mode !== 'multiplayer' && !other.driverId) {
+              const qOther = clampKartToCircuit(other, dt, false);
+              other.y = qOther.groundY + 0.02;
+            }
+          }
+          if (bumped && perfNow - this.lastKartBumpAt > 240) {
+            this.lastKartBumpAt = perfNow;
+            sound.playKartBump(1.0);
+            this.cameraShake = Math.max(this.cameraShake, 0.16);
+            this.spawnParticles(
+              (this.localKartBody.x + other.x) * 0.5,
+              this.localKartBody.y + 0.45,
+              (this.localKartBody.z + other.z) * 0.5,
+              0xfacc15,
+              7,
+              6
+            );
+          }
+        }
+        if (anyKartBumped) {
+          const postBumpQ = clampKartToCircuit(this.localKartBody, dt, false);
+          this.localKartBody.lastSampleIdx = postBumpQ.sample.idx;
+          this.localKartBody.y = Math.max(this.localKartBody.y, postBumpQ.groundY + 0.015);
+        }
+
+        if (this.localKartBody.hitWall && perfNow - this.lastKartBumpAt > 260) {
+          this.lastKartBumpAt = perfNow;
+          sound.playKartBump(0.65);
+          this.cameraShake = Math.max(this.cameraShake, 0.09);
+        }
+
+        if (this.localKartBody.onKerb && Math.abs(this.localKartBody.speed) > 9) {
+          this.cameraShake = Math.max(this.cameraShake, 0.025);
+        }
+
+        if (this.localKartBody.drifting && (this.localKartBody.driftCharge ?? 0) > 0.65 && Math.random() < 0.55) {
+          const sparkColor = (this.localKartBody.driftCharge ?? 0) > 1.2 ? 0x38bdf8 : 0xf97316;
+          const backX = Math.sin(this.localKartBody.yaw) * 0.85;
+          const backZ = Math.cos(this.localKartBody.yaw) * 0.85;
+          this.spawnParticles(
+            this.localKartBody.x + backX,
+            this.localKartBody.y + 0.14,
+            this.localKartBody.z + backZ,
+            sparkColor,
+            1,
+            3.2
+          );
+        }
+
+        if (this.localKartBody.hitBoostPad || (this.localKartBody.boosting && !this.wasBoostingPrev)) {
+          if (perfNow - this.lastKartBoostAt > 350) {
+            this.lastKartBoostAt = perfNow;
+            sound.playKartBoost();
+            this.spawnParticles(this.localKartBody.x, this.localKartBody.y + 0.35, this.localKartBody.z, 0x38bdf8, 8, 7);
+          }
+        }
+        this.wasBoostingPrev = this.localKartBody.boosting;
+
+        sound.updateKartEngine(
+          true,
+          Math.abs(this.localKartBody.speed) / KART_MAX_SPEED,
+          this.localKartBody.boosting,
+          this.localKartBody.drifting
+        );
+
+        kart.x = this.localKartBody.x;
+        kart.y = this.localKartBody.y;
+        kart.z = this.localKartBody.z;
+        kart.yaw = this.localKartBody.yaw;
+        kart.pitch = this.localKartBody.pitch;
+        kart.roll = this.localKartBody.roll;
+        kart.speed = this.localKartBody.speed;
+        kart.vx = this.localKartBody.vx;
+        kart.vz = this.localKartBody.vz;
+        kart.steer = this.localKartBody.steer;
+        kart.drifting = this.localKartBody.drifting;
+        kart.boosting = this.localKartBody.boosting;
+        kart.boostFuel = this.localKartBody.boostFuel;
+
+        this.playerPos.set(kart.x, kart.y + 0.15, kart.z);
+        this.playerVel.set(kart.vx, 0, kart.vz);
+        this.yaw = kart.yaw;
+        this.grounded = true;
+
+        if (this.mode !== 'multiplayer') {
+          this.stepLocalExploreLap(kart, nowMs);
+        } else if (perfNow - this.lastKartEmitAt >= 50) {
+          this.lastKartEmitAt = perfNow;
+          this.callbacks.onKartStateEmit?.({
+            x: kart.x,
+            y: kart.y,
+            z: kart.z,
+            yaw: kart.yaw,
+            pitch: kart.pitch,
+            roll: kart.roll,
+            speed: kart.speed,
+            vx: kart.vx,
+            vz: kart.vz,
+            steer: kart.steer,
+            drifting: kart.drifting,
+            boosting: kart.boosting,
+            boostFuel: kart.boostFuel,
+            sampleIdx: this.localKartBody.lastSampleIdx,
+          });
+        }
+        return;
+      }
+    }
+
+    // 0b. Seated on Mega Roller Coaster, Free Fall Tower, or Extreme Water Rapids (locked cleanly to seat)
     if (this.localRideSeat) {
       if (this.localRideSeat.ride === 'coaster') {
         const tf = getCoasterSeatTransform(this.localRideSeat.seatIndex, this.coasterSInterp);
         this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
         this.yaw = tf.yaw + this.rideLookOffsetYaw;
-      } else {
+      } else if (this.localRideSeat.ride === 'tower') {
         const tf = getTowerSeatTransform(this.localRideSeat.seatIndex, this.towerHeightInterp);
+        this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+        this.yaw = tf.yaw + this.rideLookOffsetYaw;
+      } else {
+        const tf = getRapidsSeatTransform(this.localRideSeat.seatIndex, this.rapidsInterp);
         this.playerPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
         this.yaw = tf.yaw + this.rideLookOffsetYaw;
       }
@@ -2603,6 +3446,7 @@ export class ChaosEngine {
         dt: subDt,
         doorClosedMask,
         actors,
+        allowCircuitAccess: true,
       });
     }
 
@@ -2799,6 +3643,10 @@ export class ChaosEngine {
   private stepWorldProps(dt: number, worldTimeSec: number) {
     this.waterTex.offset.x = (worldTimeSec * 0.04) % 1;
     this.waterTex.offset.y = (worldTimeSec * 0.03) % 1;
+    if (this.waterNormalTex) {
+      this.waterNormalTex.offset.x = (-worldTimeSec * 0.032) % 1;
+      this.waterNormalTex.offset.y = (worldTimeSec * 0.045) % 1;
+    }
 
     // Animate Openable Doors smoothly
     for (const d of this.doors) {
@@ -2853,7 +3701,7 @@ export class ChaosEngine {
     if (this.clouds) {
       for (const c of this.clouds.children) {
         c.position.x += dt * 1.1;
-        if (c.position.x > 110) c.position.x = -110;
+        if (c.position.x > 420) c.position.x = -120;
       }
     }
 
@@ -2954,18 +3802,92 @@ export class ChaosEngine {
         if (ev.towerDrop) this.handleRidesSfx({ kind: 'tower_drop' });
         if (ev.towerBraked) this.handleRidesSfx({ kind: 'tower_brake' });
         if (ev.towerFinished) this.handleRidesSfx({ kind: 'tower_finish' });
+        if (ev.rapidsLaunched) this.handleRidesSfx({ kind: 'rapids_launch' });
+        if (ev.rapidsDrop) this.handleRidesSfx({ kind: 'rapids_drop' });
+        if (ev.rapidsWaterfall) this.handleRidesSfx({ kind: 'rapids_waterfall' });
+        if (ev.rapidsBumped) this.handleRidesSfx({ kind: 'rapids_bump' });
+        if (ev.rapidsFinished) this.handleRidesSfx({ kind: 'rapids_finish' });
       }
 
-      // Smooth wrap-around interpolation for coaster S and tower height
+      // Smooth wrap-around interpolation + dead-reckoning for coaster S, tower height, and rapids raft
+      const rState = this.ridesState.rapids.raft;
       if (this.mode !== 'multiplayer') {
         this.coasterSInterp = this.ridesState.coaster.s;
         this.towerHeightInterp = this.ridesState.tower.height;
+        this.rapidsInterp.x = rState.x;
+        this.rapidsInterp.y = rState.y;
+        this.rapidsInterp.z = rState.z;
+        this.rapidsInterp.yaw = rState.yaw;
+        this.rapidsInterp.pitch = rState.pitch;
+        this.rapidsInterp.roll = rState.roll;
+        this.rapidsInterp.speed = rState.speed;
+        this.rapidsInterp.vx = rState.vx;
+        this.rapidsInterp.vz = rState.vz;
+        this.rapidsInterp.inTunnel = rState.inTunnel;
+        this.rapidsInterp.inWaterfall = rState.inWaterfall;
+        this.rapidsInterp.inWhirlpool = rState.inWhirlpool;
+        this.rapidsInterp.splashIntensity = rState.splashIntensity;
+        this.rapidsInterp.bumpIntensity = rState.bumpIntensity;
       } else {
+        if (this.ridesState.coaster.phase === 'running') {
+          this.coasterSInterp =
+            (((this.coasterSInterp + (this.ridesState.coaster.speed * dt) / COASTER_TRACK_LENGTH) % 1) + 1) % 1;
+        }
         let diffS = this.ridesState.coaster.s - this.coasterSInterp;
         if (diffS < -0.5) diffS += 1.0;
         if (diffS > 0.5) diffS -= 1.0;
-        this.coasterSInterp = (((this.coasterSInterp + diffS * Math.min(1, dt * 15)) % 1) + 1) % 1;
-        this.towerHeightInterp = THREE.MathUtils.damp(this.towerHeightInterp, this.ridesState.tower.height, 15, dt);
+        if (Math.abs(diffS) > 0.12) {
+          this.coasterSInterp = this.ridesState.coaster.s;
+        } else {
+          const blendRate = this.ridesState.coaster.phase === 'running' ? 8 : 15;
+          this.coasterSInterp = (((this.coasterSInterp + diffS * Math.min(1, dt * blendRate)) % 1) + 1) % 1;
+        }
+
+        const tPhase = this.ridesState.tower.phase;
+        if (tPhase === 'ascending' || tPhase === 'dropping' || tPhase === 'braking') {
+          this.towerHeightInterp = THREE.MathUtils.clamp(
+            this.towerHeightInterp + this.ridesState.tower.velY * dt,
+            0,
+            28
+          );
+          this.towerHeightInterp = THREE.MathUtils.damp(this.towerHeightInterp, this.ridesState.tower.height, 9, dt);
+        } else {
+          this.towerHeightInterp = THREE.MathUtils.damp(this.towerHeightInterp, this.ridesState.tower.height, 15, dt);
+        }
+
+        // Smooth dead-reckoning + error correction for circular Water Rapids raft
+        if (rState.phase === 'running') {
+          this.rapidsInterp.x += rState.vx * dt;
+          this.rapidsInterp.y += rState.vy * dt;
+          this.rapidsInterp.z += rState.vz * dt;
+          this.rapidsInterp.yaw += rState.angVelY * dt;
+        }
+        const snapDist = Math.hypot(rState.x - this.rapidsInterp.x, rState.z - this.rapidsInterp.z);
+        if (snapDist > 9.0) {
+          this.rapidsInterp.x = rState.x;
+          this.rapidsInterp.y = rState.y;
+          this.rapidsInterp.z = rState.z;
+          this.rapidsInterp.yaw = rState.yaw;
+        } else {
+          const blend = rState.phase === 'running' ? 11 : 14;
+          this.rapidsInterp.x = THREE.MathUtils.damp(this.rapidsInterp.x, rState.x, blend, dt);
+          this.rapidsInterp.y = THREE.MathUtils.damp(this.rapidsInterp.y, rState.y, blend, dt);
+          this.rapidsInterp.z = THREE.MathUtils.damp(this.rapidsInterp.z, rState.z, blend, dt);
+          let dyaw = rState.yaw - this.rapidsInterp.yaw;
+          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          this.rapidsInterp.yaw += dyaw * Math.min(1, dt * blend);
+        }
+        this.rapidsInterp.pitch = THREE.MathUtils.damp(this.rapidsInterp.pitch, rState.pitch, 12, dt);
+        this.rapidsInterp.roll = THREE.MathUtils.damp(this.rapidsInterp.roll, rState.roll, 12, dt);
+        this.rapidsInterp.speed = rState.speed;
+        this.rapidsInterp.vx = rState.vx;
+        this.rapidsInterp.vz = rState.vz;
+        this.rapidsInterp.inTunnel = rState.inTunnel;
+        this.rapidsInterp.inWaterfall = rState.inWaterfall;
+        this.rapidsInterp.inWhirlpool = rState.inWhirlpool;
+        this.rapidsInterp.splashIntensity = rState.splashIntensity;
+        this.rapidsInterp.bumpIntensity = rState.bumpIntensity;
       }
 
       // Wind intensity & ride audio loop while riding
@@ -3041,6 +3963,22 @@ export class ChaosEngine {
         }
       }
 
+      if (this.localRideSeat?.ride === 'rapids') {
+        const activeRapids = this.ridesState.rapids.raft.phase === 'running';
+        sound.updateRapidsAudio(
+          activeRapids,
+          Math.min(1.4, this.rapidsInterp.speed / 14.0),
+          this.rapidsInterp.inWaterfall,
+          this.rapidsInterp.inTunnel
+        );
+        if (activeRapids && this.rapidsInterp.speed > 13.5) {
+          windIntensity = Math.min(0.65, (this.rapidsInterp.speed - 13.5) / 10);
+          this.cameraShake = Math.max(this.cameraShake, Math.min(0.06, (this.rapidsInterp.speed - 13.5) * 0.004));
+        }
+      } else {
+        sound.updateRapidsAudio(false, 0, false, false);
+      }
+
       this.ridesVisuals.update(
         this.ridesState,
         this.elapsedTime,
@@ -3049,6 +3987,14 @@ export class ChaosEngine {
         this.towerHeightInterp,
         windIntensity
       );
+      if (this.rapidsVisuals) {
+        this.rapidsVisuals.update(
+          this.rapidsInterp,
+          this.elapsedTime,
+          dt,
+          this.localRideSeat?.ride === 'rapids'
+        );
+      }
     }
 
     const now = performance.now();
@@ -3059,6 +4005,126 @@ export class ChaosEngine {
         dm.group.rotation.x = THREE.MathUtils.damp(dm.group.rotation.x, 0, 10, dt);
         dm.group.position.x = dm.baseX + Math.sin(this.elapsedTime * dm.speed + dm.phase) * dm.ampX;
         dm.group.position.z = dm.baseZ + Math.cos(this.elapsedTime * dm.speed + dm.phase) * dm.ampZ;
+      }
+    }
+
+    // Update Mega Go-Kart Racing Circuit Lights
+    if (this.circuitVisuals) {
+      this.circuitVisuals.update(this.matchPhase, this.raceCountdownRemaining, this.elapsedTime);
+    }
+    if (this.mode === 'menu') {
+      this.stepKartVisualsAndParked(dt);
+    }
+  }
+
+  private stepKartVisualsAndParked(dt: number) {
+    for (let i = 0; i < this.kartVisuals.length; i++) {
+      const kv = this.kartVisuals[i];
+      const k = this.raceState.karts[i];
+      if (!k) {
+        kv.root.visible = false;
+        continue;
+      }
+
+      // Smoothly glide & damp knocked unmanned karts in Explore/Practice
+      if (this.mode !== 'multiplayer' && !k.driverId && (Math.abs(k.vx) > 0.04 || Math.abs(k.vz) > 0.04)) {
+        k.x += k.vx * dt;
+        k.z += k.vz * dt;
+        const damp = Math.max(0, 1 - 5.5 * dt);
+        k.vx *= damp;
+        k.vz *= damp;
+        const qUnmanned = clampKartToCircuit(k, dt, false);
+        k.y += (qUnmanned.groundY + 0.02 - k.y) * Math.min(1, dt * 20);
+        k.speed = k.vx * (-Math.sin(k.yaw)) + k.vz * (-Math.cos(k.yaw));
+        if (Math.hypot(k.vx, k.vz) < 0.05) {
+          k.vx = 0;
+          k.vz = 0;
+          k.speed = 0;
+        }
+      }
+
+      let interp = this.kartVisualInterp[i];
+      if (!interp) {
+        interp = { x: k.x, y: k.y, z: k.z, yaw: k.yaw, pitch: k.pitch, roll: k.roll, init: false };
+        this.kartVisualInterp[i] = interp;
+      }
+
+      const isLocal = k.id === this.localKartId;
+      if (isLocal || !interp.init || Math.hypot(k.x - interp.x, k.z - interp.z) > 16) {
+        interp.x = k.x;
+        interp.y = k.y;
+        interp.z = k.z;
+        interp.yaw = k.yaw;
+        interp.pitch = k.pitch;
+        interp.roll = k.roll;
+        interp.init = true;
+      } else {
+        // Dead-reckon remote karts slightly and damp cleanly to remove 20Hz network stutter
+        const isRemoteDriven = this.mode === 'multiplayer' && Boolean(k.driverId);
+        const alpha = 1 - Math.exp(-(isRemoteDriven ? 16 : 26) * dt);
+        const predX = isRemoteDriven ? k.x + k.vx * Math.min(0.04, dt) : k.x;
+        const predZ = isRemoteDriven ? k.z + k.vz * Math.min(0.04, dt) : k.z;
+        interp.x += (predX - interp.x) * alpha;
+        interp.y += (k.y - interp.y) * alpha;
+        interp.z += (predZ - interp.z) * alpha;
+        interp.pitch += (k.pitch - interp.pitch) * alpha;
+        interp.roll += (k.roll - interp.roll) * alpha;
+        let dyaw = k.yaw - interp.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        interp.yaw += dyaw * alpha;
+      }
+
+      kv.root.visible = true;
+      kv.root.position.set(interp.x, interp.y, interp.z);
+      kv.root.rotation.set(interp.pitch, interp.yaw, interp.roll, 'YXZ');
+      kv.frontLeftPivot.rotation.y = -k.steer * 0.44;
+      kv.frontRightPivot.rotation.y = -k.steer * 0.44;
+      kv.steeringWheel.rotation.z = -k.steer * 0.55;
+
+      const wheelSpin = k.speed * dt * 3.8;
+      for (let w = 0; w < kv.wheelMeshes.length; w++) {
+        kv.wheelMeshes[w].rotation.x -= wheelSpin;
+      }
+
+      kv.boostFlameLeft.visible = k.boosting;
+      kv.boostFlameRight.visible = k.boosting;
+      if (k.boosting) {
+        const flicker = 0.85 + Math.sin(this.elapsedTime * 38 + i) * 0.25;
+        kv.boostFlameLeft.scale.set(1, 1, flicker);
+        kv.boostFlameRight.scale.set(1, 1, flicker);
+      }
+
+      kv.setColor(k.bodyColor, k.accentColor);
+      kv.setBraking(isLocal ? Boolean(this.localKartBody.braking) : k.speed < -0.5);
+      kv.driverHead.rotation.z = k.steer * 0.18;
+      kv.driverTorso.rotation.z = k.steer * 0.1;
+
+      if (k.driverId) {
+        let driverColor = k.bodyColor;
+        let driverName = k.driverName || 'Racer';
+        if (k.driverId === this.localPlayerId) {
+          driverName = 'You';
+          driverColor = k.bodyColor;
+        } else {
+          const rp = this.remotePlayers.get(k.driverId);
+          if (rp) {
+            driverColor = rp.color;
+            driverName = rp.name;
+          }
+        }
+        kv.setDriver(driverName, driverColor);
+        if (k.driverId === this.localPlayerId) {
+          kv.nameplate.visible = false;
+        }
+      } else {
+        kv.setDriver(null, null);
+      }
+
+      if (k.drifting && Math.abs(k.speed) > 6 && Math.random() < 0.35) {
+        const backX = Math.sin(interp.yaw) * 0.85;
+        const backZ = Math.cos(interp.yaw) * 0.85;
+        this.spawnParticles(interp.x + backX, interp.y + 0.16, interp.z + backZ, 0xe2e8f0, 1, 2.2);
       }
     }
   }
@@ -3146,6 +4212,13 @@ export class ChaosEngine {
 
   private stepRemotePlayers(dt: number) {
     for (const [id, r] of this.remotePlayers.entries()) {
+      const drivingKart = this.raceState.karts.some((k) => k.driverId === id);
+      if (drivingKart) {
+        r.visual.root.visible = false;
+        continue;
+      }
+      r.visual.root.visible = r.alive || r.ragdollTime > 0;
+
       if (r.alive) {
         // Check if remote player is seated in Roller Coaster or Free Fall Tower
         let coasterSeatIdx = -1;
@@ -3160,6 +4233,15 @@ export class ChaosEngine {
           for (const [sid, pid] of Object.entries(this.ridesState.tower.seats)) {
             if (pid === id) {
               towerSeatIdx = Number(sid.split('-')[1]) || 0;
+              break;
+            }
+          }
+        }
+        let rapidsSeatIdx = -1;
+        if (coasterSeatIdx < 0 && towerSeatIdx < 0) {
+          for (const [sid, pid] of Object.entries(this.ridesState.rapids.raft.seats)) {
+            if (pid === id) {
+              rapidsSeatIdx = Number(sid.split('-')[1]) || 0;
               break;
             }
           }
@@ -3187,6 +4269,17 @@ export class ChaosEngine {
           r.visual.rightLeg.rotation.x = -1.2;
           r.visual.leftArm.rotation.x = dropping ? -2.75 + flail : -0.25;
           r.visual.rightArm.rotation.x = dropping ? -2.75 - flail : -0.25;
+        } else if (rapidsSeatIdx >= 0) {
+          const tf = getRapidsSeatTransform(rapidsSeatIdx, this.rapidsInterp);
+          r.currentPos.set(tf.pos.x, tf.pos.y, tf.pos.z);
+          r.visual.root.position.copy(r.currentPos);
+          r.visual.root.rotation.set(tf.pitch * 0.65, tf.yaw, tf.roll * 0.65, 'YXZ');
+          const rushing = this.ridesState.rapids.raft.phase === 'running' && this.rapidsInterp.speed > 11;
+          const sway = rushing ? Math.sin(this.elapsedTime * 12 + rapidsSeatIdx) * 0.3 : 0;
+          r.visual.leftLeg.rotation.x = -1.18;
+          r.visual.rightLeg.rotation.x = -1.18;
+          r.visual.leftArm.rotation.x = rushing ? -2.1 + sway : -0.45;
+          r.visual.rightArm.rotation.x = rushing ? -2.1 - sway : -0.45;
         } else {
           r.visual.root.rotation.set(0, r.currentYaw, 0);
           const alpha = 1 - Math.exp(-15 * dt);
@@ -3254,6 +4347,7 @@ export class ChaosEngine {
       }
 
       this.resolvePhysics(dt, worldTimeSec);
+      this.stepKartVisualsAndParked(dt);
       this.stepProjectilesAndParticles(dt, worldTimeSec);
       this.stepRemotePlayers(dt);
 
@@ -3264,7 +4358,63 @@ export class ChaosEngine {
       const shakeY = (Math.random() - 0.5) * this.cameraShake;
 
       if (this.alive) {
-        if (this.localRideSeat) {
+        if (this.localKartId) {
+          const kart = this.raceState.karts.find((k) => k.id === this.localKartId);
+          if (kart) {
+            if (!this.draggingLook) {
+              this.kartLookOffsetYaw = THREE.MathUtils.damp(this.kartLookOffsetYaw, 0, 2.2, dt);
+            }
+            const lookBack = Boolean(this.keys['KeyC']);
+            const viewYaw = kart.yaw + this.kartLookOffsetYaw + (lookBack ? Math.PI : 0);
+            const fwdX = -Math.sin(viewYaw);
+            const fwdZ = -Math.cos(viewYaw);
+            const rightX = Math.cos(viewYaw);
+            const rightZ = -Math.sin(viewYaw);
+            const speedNorm = Math.min(1.2, Math.abs(kart.speed) / KART_MAX_SPEED);
+            const targetCamDist = 5.3 + speedNorm * 0.8 + (kart.boosting ? 0.55 : 0);
+            const slopePitchOnly = kart.pitch - (this.localKartBody.accelPitch ?? 0);
+            const targetCamHeight = 2.42 - Math.sin(slopePitchOnly) * 1.25;
+            this.kartCamDistSmooth = THREE.MathUtils.damp(this.kartCamDistSmooth, targetCamDist, 7, dt);
+            this.kartCamHeightSmooth = THREE.MathUtils.damp(this.kartCamHeightSmooth, targetCamHeight, 9, dt);
+
+            const apexLead = lookBack ? 0 : kart.steer * 0.55;
+            const desiredX = kart.x - fwdX * this.kartCamDistSmooth + rightX * (apexLead * 0.3);
+            const desiredY = kart.y + this.kartCamHeightSmooth;
+            const desiredZ = kart.z - fwdZ * this.kartCamDistSmooth + rightZ * (apexLead * 0.3);
+            const lookX = kart.x + fwdX * 3.4 + rightX * apexLead;
+            const lookY = kart.y + 1.0 + Math.sin(slopePitchOnly) * 0.7;
+            const lookZ = kart.z + fwdZ * 3.4 + rightZ * apexLead;
+
+            if (!this.kartCamInitialized) {
+              this.kartCamDistSmooth = targetCamDist;
+              this.kartCamHeightSmooth = targetCamHeight;
+              this.kartCamPos.set(
+                kart.x - fwdX * targetCamDist + rightX * (apexLead * 0.3),
+                kart.y + targetCamHeight,
+                kart.z - fwdZ * targetCamDist + rightZ * (apexLead * 0.3)
+              );
+              this.kartCamLook.set(lookX, lookY, lookZ);
+              this.kartCamInitialized = true;
+            } else {
+              this.kartCamPos.x = THREE.MathUtils.damp(this.kartCamPos.x, desiredX, 14, dt);
+              this.kartCamPos.y = THREE.MathUtils.damp(this.kartCamPos.y, desiredY, 11, dt);
+              this.kartCamPos.z = THREE.MathUtils.damp(this.kartCamPos.z, desiredZ, 14, dt);
+              this.kartCamLook.x = THREE.MathUtils.damp(this.kartCamLook.x, lookX, 17, dt);
+              this.kartCamLook.y = THREE.MathUtils.damp(this.kartCamLook.y, lookY, 14, dt);
+              this.kartCamLook.z = THREE.MathUtils.damp(this.kartCamLook.z, lookZ, 17, dt);
+            }
+
+            if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
+            this.camera.position.set(this.kartCamPos.x + shakeX, this.kartCamPos.y + shakeY, this.kartCamPos.z);
+            this.camera.lookAt(this.kartCamLook);
+
+            const targetKartFov = 76 + speedNorm * 13 + (kart.boosting ? 5 : 0);
+            if (Math.abs(this.camera.fov - targetKartFov) > 0.1) {
+              this.camera.fov = THREE.MathUtils.damp(this.camera.fov, Math.min(94, targetKartFov), 7, dt);
+              this.camera.updateProjectionMatrix();
+            }
+          }
+        } else if (this.localRideSeat) {
           if (this.localRideSeat.ride === 'coaster') {
             const tf = getCoasterSeatTransform(this.localRideSeat.seatIndex, this.coasterSInterp);
             _qSeat.set(tf.quat.x, tf.quat.y, tf.quat.z, tf.quat.w);
@@ -3313,7 +4463,7 @@ export class ChaosEngine {
               this.camera.fov = THREE.MathUtils.damp(this.camera.fov, Math.min(98, targetRideFov), 6, dt);
               this.camera.updateProjectionMatrix();
             }
-          } else {
+          } else if (this.localRideSeat.ride === 'tower') {
             // Free Fall Tower Camera (1st-person or 3rd-person outside view)
             const tf = getTowerSeatTransform(this.localRideSeat.seatIndex, this.towerHeightInterp);
             const dropJitter = this.ridesState.tower.phase === 'dropping' ? (Math.random() - 0.5) * 0.09 : 0;
@@ -3359,6 +4509,56 @@ export class ChaosEngine {
               this.camera.fov = THREE.MathUtils.damp(this.camera.fov, dropFov, 7, dt);
               this.camera.updateProjectionMatrix();
             }
+          } else {
+            // Extreme Water Rapids Camera (1st-person raft seat POV or 3rd-person chase cam)
+            const tf = getRapidsSeatTransform(this.localRideSeat.seatIndex, this.rapidsInterp);
+            const spd = this.rapidsInterp.speed;
+            const waterJitter = this.ridesState.rapids.raft.phase === 'running' && spd > 12 ? (Math.random() - 0.5) * 0.045 : 0;
+
+            if (this.rideThirdPerson) {
+              const chaseAng = this.rapidsInterp.yaw + this.rideLookOffsetYaw;
+              this.camera.position.set(
+                this.rapidsInterp.x + Math.sin(chaseAng) * 7.8,
+                Math.max(this.rapidsInterp.y + 1.8, this.rapidsInterp.y + 3.6 + this.rideLookOffsetPitch * 3.5),
+                this.rapidsInterp.z + Math.cos(chaseAng) * 7.8
+              );
+              this.camera.lookAt(this.rapidsInterp.x, this.rapidsInterp.y + 0.85, this.rapidsInterp.z);
+            } else {
+              this.camera.position.set(
+                tf.eyePos.x + shakeX + waterJitter,
+                tf.eyePos.y + shakeY + waterJitter,
+                tf.eyePos.z
+              );
+              this.camera.rotation.set(
+                this.rideLookOffsetPitch + tf.pitch * 0.45,
+                tf.yaw + this.rideLookOffsetYaw,
+                tf.roll * 0.45,
+                'YXZ'
+              );
+            }
+
+            if (this.localThirdPersonAvatar) {
+              this.localThirdPersonAvatar.root.visible = this.rideThirdPerson;
+              if (this.rideThirdPerson) {
+                this.localThirdPersonAvatar.root.position.set(tf.pos.x, tf.pos.y, tf.pos.z);
+                this.localThirdPersonAvatar.root.rotation.set(tf.pitch * 0.65, tf.yaw, tf.roll * 0.65, 'YXZ');
+                const rushing = this.ridesState.rapids.raft.phase === 'running' && spd > 11;
+                const sway = rushing ? Math.sin(this.elapsedTime * 12) * 0.3 : 0;
+                this.localThirdPersonAvatar.leftLeg.rotation.x = -1.18;
+                this.localThirdPersonAvatar.rightLeg.rotation.x = -1.18;
+                this.localThirdPersonAvatar.leftArm.rotation.x = rushing ? -2.1 + sway : -0.45;
+                this.localThirdPersonAvatar.rightArm.rotation.x = rushing ? -2.1 - sway : -0.45;
+              }
+            }
+
+            const rapidsFov =
+              this.ridesState.rapids.raft.phase === 'running'
+                ? 75 + Math.max(0, (spd - 8) * 0.85)
+                : 75;
+            if (Math.abs(this.camera.fov - rapidsFov) > 0.1) {
+              this.camera.fov = THREE.MathUtils.damp(this.camera.fov, Math.min(92, rapidsFov), 6, dt);
+              this.camera.updateProjectionMatrix();
+            }
           }
         } else {
           if (this.localThirdPersonAvatar) this.localThirdPersonAvatar.root.visible = false;
@@ -3380,17 +4580,19 @@ export class ChaosEngine {
 
       const isCombatActive =
         this.mode === 'practice' ||
-        (this.mode === 'multiplayer' && (this.matchPhase === 'playing' || this.matchPhase === 'countdown'));
+        (this.mode === 'multiplayer' &&
+          this.currentGameMode !== 'race' &&
+          (this.matchPhase === 'playing' || this.matchPhase === 'countdown'));
       const holdingBall = this.parkState.ball.holderId === this.localPlayerId;
       this.weaponMount.visible =
-        isCombatActive && !holdingBall && !this.localSeatId && !this.slidingActive && !this.localRideSeat;
+        isCombatActive && !holdingBall && !this.localSeatId && !this.slidingActive && !this.localRideSeat && !this.localKartId;
 
       this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 16, dt);
       const reloadTilt = this.reloadEndAt > now ? Math.sin(((this.reloadEndAt - now) / 300) * Math.PI) * 0.6 : 0;
       this.weaponMount.position.set(0.32 + bobX * 0.35, -0.28 + bobY * 0.35 - reloadTilt * 0.12, -0.45 + this.weaponRecoil * 0.12);
       this.weaponMount.rotation.set(this.weaponRecoil * 0.25 - reloadTilt * 0.7, 0, 0);
 
-      if (this.mode === 'multiplayer' && now - this.lastMoveEmitAt >= 50) {
+      if (this.mode === 'multiplayer' && !this.localKartId && now - this.lastMoveEmitAt >= 50) {
         this.lastMoveEmitAt = now;
         this.callbacks.onMoveEmit({
           x: this.playerPos.x,
@@ -3434,7 +4636,23 @@ export class ChaosEngine {
           rideSeatsOpen = TOWER_SEAT_COUNT - Object.keys(t.seats).length;
           rideCountdown = t.phaseTimer;
           rideCanExit = t.phase === 'boarding' || t.phase === 'exiting';
+        } else if (this.localRideSeat?.ride === 'rapids') {
+          const r = this.ridesState.rapids.raft;
+          rideName = 'Extreme Water Rapids';
+          ridePhase = r.phase;
+          rideSeatsOpen = RAPIDS_SEAT_COUNT - Object.keys(r.seats).length;
+          rideCountdown = r.phase === 'boarding' ? r.boardingRemaining : r.exitingRemaining;
+          rideCanExit = r.phase === 'boarding' || r.phase === 'exiting';
         }
+
+        const activeKart = this.localKartId
+          ? this.raceState.karts.find((k) => k.id === this.localKartId) ?? null
+          : null;
+        const isRaceMode = this.mode === 'multiplayer' && this.currentGameMode === 'race';
+        const myRaceProg = isRaceMode
+          ? this.raceState.standings.find((s) => s.playerId === this.localPlayerId) ?? null
+          : null;
+        const nowWallMs = Date.now();
 
         this.callbacks.onHudUpdate({
           health: this.health,
@@ -3475,8 +4693,49 @@ export class ChaosEngine {
           rideCountdown,
           rideThirdPerson: this.rideThirdPerson,
           rideCanExit,
+          inKart: Boolean(activeKart),
+          kartId: activeKart?.id ?? null,
+          kartColorId: activeKart?.colorId ?? null,
+          kartSpeedKmh: activeKart ? Math.round(Math.abs(this.localKartBody.speed) * 3.6) : 0,
+          kartBoostFuel: activeKart ? Math.round(this.localKartBody.boostFuel) : 100,
+          kartBoosting: Boolean(activeKart && this.localKartBody.boosting),
+          kartDrifting: Boolean(activeKart && this.localKartBody.drifting),
+          kartWrongWay: Boolean(activeKart && this.localKartBody.wrongWay),
+          isRaceMode,
+          racePhase: this.matchPhase,
+          raceLap: myRaceProg
+            ? Math.min(this.raceState.totalLaps, myRaceProg.lap)
+            : this.localExploreLap.active
+              ? this.localExploreLap.lap
+              : 1,
+          raceTotalLaps: isRaceMode ? this.raceState.totalLaps : 3,
+          racePosition: myRaceProg ? myRaceProg.rank : 1,
+          raceTotalRacers: isRaceMode ? Math.max(1, this.raceState.standings.length) : 1,
+          raceElapsedMs:
+            isRaceMode && this.raceState.startedAt > 0
+              ? Math.max(0, nowWallMs - this.raceState.startedAt)
+              : this.localExploreLap.active
+                ? Math.max(0, nowWallMs - this.localExploreLap.raceStartMs)
+                : 0,
+          raceCurrentLapMs: myRaceProg
+            ? myRaceProg.currentLapMs
+            : this.localExploreLap.active
+              ? Math.max(0, nowWallMs - this.localExploreLap.lapStartMs)
+              : 0,
+          raceBestLapMs: myRaceProg ? myRaceProg.bestLapMs : this.localExploreLap.bestLapMs,
+          raceStandings: this.raceState.standings,
         });
       }
+    }
+
+    if (this.keyLight && !this.isSoftwareGl) {
+      const fx = this.mode === 'menu' ? 0 : this.playerPos.x;
+      const fz = this.mode === 'menu' ? 0 : this.playerPos.z;
+      const sx = Math.round(fx * 0.5) * 2;
+      const sz = Math.round(fz * 0.5) * 2;
+      this.keyLight.target.position.set(sx, 0, sz);
+      this.keyLight.position.set(sx + 48, 72, sz + 38);
+      this.keyLight.target.updateMatrixWorld();
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -3515,6 +4774,9 @@ export class ChaosEngine {
 
   public dispose() {
     this.disposed = true;
+    sound.updateKartEngine(false, 0, false, false);
+    sound.updateRapidsAudio(false, 0, false, false);
+    this.rapidsVisuals?.dispose();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.onResize);

@@ -1,8 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Crosshair,
+  Flame,
   Hand,
+  LogOut,
   Move,
   Repeat,
   Rocket,
@@ -46,6 +50,13 @@ interface MobileControlsProps {
   onCycleWeapon: () => void;
   onSprintChange: (sprinting: boolean) => void;
   onInteractDoor: () => void;
+  inKart: boolean;
+  isRaceMode: boolean;
+  kartBoostFuel: number;
+  kartDrifting: boolean;
+  kartBoosting: boolean;
+  onKartInput: (patch: Partial<{ steer: number; throttle: number; brake: number; handbrake: boolean; boost: boolean }>) => void;
+  onExitKart: () => void;
 }
 
 function clampOffset(x: number, y: number): { x: number; y: number } {
@@ -85,10 +96,23 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onCycleWeapon,
   onSprintChange,
   onInteractDoor,
+  inKart,
+  isRaceMode,
+  kartBoostFuel,
+  kartDrifting,
+  kartBoosting,
+  onKartInput,
+  onExitKart,
 }) => {
   const [knob, setKnob] = useState({ x: 0, y: 0, active: false });
   const [sprintOn, setSprintOn] = useState(false);
   const [shooting, setShooting] = useState(false);
+  const [steerLeftHeld, setSteerLeftHeld] = useState(false);
+  const [steerRightHeld, setSteerRightHeld] = useState(false);
+  const [gasHeld, setGasHeld] = useState(false);
+  const [brakeHeld, setBrakeHeld] = useState(false);
+  const [driftHeld, setDriftHeld] = useState(false);
+  const [nitroHeld, setNitroHeld] = useState(false);
 
   const joyPointerId = useRef<number | null>(null);
   const joyOrigin = useRef({ x: 0, y: 0 });
@@ -98,6 +122,20 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const dragTargetRef = useRef<'joystick' | 'actions' | null>(null);
   const dragPointerIdRef = useRef<number | null>(null);
   const dragStartRef = useRef({ clientX: 0, clientY: 0, baseX: 0, baseY: 0 });
+  const onKartInputRef = useRef(onKartInput);
+  onKartInputRef.current = onKartInput;
+
+  useEffect(() => {
+    if (!inKart || customizing) {
+      setSteerLeftHeld(false);
+      setSteerRightHeld(false);
+      setGasHeld(false);
+      setBrakeHeld(false);
+      setDriftHeld(false);
+      setNitroHeld(false);
+      onKartInputRef.current({ steer: 0, throttle: 0, brake: 0, handbrake: false, boost: false });
+    }
+  }, [inKart, customizing]);
 
   if (!visible && !customizing) return null;
 
@@ -428,115 +466,314 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         />
       )}
 
-      {showControls && (
+      {showControls && inKart && !customizing ? (
         <>
-          {/* Compact Virtual Movement Joystick */}
+          {/* Go-Kart Left/Right Steering Controls */}
           <div
-            style={{
-              opacity: controlOpacity,
-              transform: `translate(${hudPrefs.joystickOffset.x}px, ${hudPrefs.joystickOffset.y}px) scale(${hudPrefs.joystickScale})`,
-              transformOrigin: isLefty ? 'bottom right' : 'bottom left',
-            }}
-            className={`absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] ${
-              isLefty
-                ? 'right-[max(0.9rem,env(safe-area-inset-right))]'
-                : 'left-[max(0.9rem,env(safe-area-inset-left))]'
-            } w-24 h-24 rounded-full border bg-slate-950/35 backdrop-blur-[2px] flex items-center justify-center pointer-events-auto touch-none ${
-              customizing ? 'border-amber-400 ring-2 ring-amber-400/40 cursor-grab' : 'border-white/20'
-            }`}
-            onPointerDown={handleJoyDown}
-            onPointerMove={handleJoyMove}
-            onPointerUp={handleJoyUp}
-            onPointerCancel={handleJoyUp}
+            style={{ opacity: controlOpacity }}
+            className="absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] left-[max(0.9rem,env(safe-area-inset-left))] flex items-center gap-2.5 pointer-events-auto touch-none"
           >
-            {customizing && (
-              <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 whitespace-nowrap">
-                <Move className="w-2.5 h-2.5" /> Move
-              </span>
-            )}
-            <div
-              className={`w-10 h-10 rounded-full border shadow-md transition-transform duration-75 ${
-                knob.active ? 'bg-amber-400/95 border-white scale-105' : 'bg-white/75 border-white/60'
-              }`}
-              style={{
-                transform: `translate(${knob.x}px, ${knob.y}px)`,
+            <button
+              type="button"
+              aria-label="Steer Left"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setSteerLeftHeld(true);
+                onKartInput({ steer: steerRightHeld ? 0 : -1 });
               }}
-            />
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                setSteerLeftHeld(false);
+                onKartInput({ steer: steerRightHeld ? 1 : 0 });
+              }}
+              onPointerCancel={() => {
+                setSteerLeftHeld(false);
+                onKartInput({ steer: steerRightHeld ? 1 : 0 });
+              }}
+              className={`w-14 h-14 rounded-2xl border-2 flex items-center justify-center shadow-lg transition-transform ${
+                steerLeftHeld
+                  ? 'bg-sky-400 border-white text-slate-950 scale-95'
+                  : 'bg-slate-950/70 backdrop-blur-sm border-white/25 text-white'
+              }`}
+            >
+              <ArrowLeft className="w-6 h-6" />
+            </button>
+            <button
+              type="button"
+              aria-label="Steer Right"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setSteerRightHeld(true);
+                onKartInput({ steer: steerLeftHeld ? 0 : 1 });
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                setSteerRightHeld(false);
+                onKartInput({ steer: steerLeftHeld ? -1 : 0 });
+              }}
+              onPointerCancel={() => {
+                setSteerRightHeld(false);
+                onKartInput({ steer: steerLeftHeld ? -1 : 0 });
+              }}
+              className={`w-14 h-14 rounded-2xl border-2 flex items-center justify-center shadow-lg transition-transform ${
+                steerRightHeld
+                  ? 'bg-sky-400 border-white text-slate-950 scale-95'
+                  : 'bg-slate-950/70 backdrop-blur-sm border-white/25 text-white'
+              }`}
+            >
+              <ArrowRight className="w-6 h-6" />
+            </button>
           </div>
 
-          {/* Compact Action Buttons Cluster */}
+          {/* Go-Kart Right Pedals, Drift, Nitro & Optional Exit */}
           <div
-            onPointerDown={handleActionsDragDown}
-            onPointerMove={handleActionsDragMove}
-            onPointerUp={handleActionsDragUp}
-            onPointerCancel={handleActionsDragUp}
-            style={{
-              opacity: controlOpacity,
-              transform: `translate(${hudPrefs.actionsOffset.x}px, ${hudPrefs.actionsOffset.y}px) scale(${hudPrefs.buttonScale})`,
-              transformOrigin: isLefty ? 'bottom left' : 'bottom right',
-            }}
-            className={`absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] ${
-              isLefty
-                ? 'left-[max(0.9rem,env(safe-area-inset-left))]'
-                : 'right-[max(0.9rem,env(safe-area-inset-right))]'
-            } pointer-events-auto touch-none ${
-              customizing ? 'p-2 rounded-2xl border border-dashed border-sky-400 bg-slate-950/35 cursor-grab' : ''
-            }`}
+            style={{ opacity: controlOpacity }}
+            className="absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] right-[max(0.9rem,env(safe-area-inset-right))] flex flex-col items-end gap-2 pointer-events-auto touch-none"
           >
-            {customizing && (
-              <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 whitespace-nowrap">
-                <Move className="w-2.5 h-2.5" /> Buttons
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {!isRaceMode && (
+                <button
+                  type="button"
+                  aria-label="Exit Kart"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onExitKart();
+                  }}
+                  className="h-10 px-3 rounded-xl bg-slate-950/75 backdrop-blur-sm border border-white/20 text-amber-300 font-bold text-[11px] flex items-center gap-1 shadow-md active:scale-95"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Exit</span>
+                </button>
+              )}
 
-            {isCompact ? (
-              <div className={`flex flex-col gap-2 ${isLefty ? 'items-start' : 'items-end'}`}>
-                {contextButtons}
-                <div className="flex items-center gap-2">
-                  {sprintButton}
-                  {swapButton}
-                  {reloadButton}
-                </div>
-                {!isRiding && (
-                  <div className="flex items-end gap-2.5">
-                    {jumpButton}
-                    {primaryFireButton}
-                  </div>
-                )}
-              </div>
-            ) : (
-              /* Ergonomic Arc Layout (or Mirrored Lefty Arc) */
-              <div className="relative w-[178px] h-[156px]">
-                <div className={`absolute bottom-[122px] ${isLefty ? 'left-0' : 'right-0'}`}>
-                  {contextButtons}
-                </div>
+              <button
+                type="button"
+                aria-label="Drift"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setDriftHeld(true);
+                  onKartInput({ handbrake: true });
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  setDriftHeld(false);
+                  onKartInput({ handbrake: false });
+                }}
+                onPointerCancel={() => {
+                  setDriftHeld(false);
+                  onKartInput({ handbrake: false });
+                }}
+                className={`h-11 px-3.5 rounded-xl border font-bold text-[11px] shadow-md transition-transform ${
+                  driftHeld || kartDrifting
+                    ? 'bg-amber-400 border-white text-slate-950 scale-95'
+                    : 'bg-slate-950/70 backdrop-blur-sm border-white/25 text-amber-300'
+                }`}
+              >
+                DRIFT
+              </button>
 
-                {!isRiding && (
-                  <>
-                    <div className={`absolute bottom-0 ${isLefty ? 'left-0' : 'right-0'}`}>{primaryFireButton}</div>
-                    <div className={`absolute bottom-[4px] ${isLefty ? 'left-[70px]' : 'right-[70px]'}`}>
-                      {jumpButton}
-                    </div>
-                  </>
-                )}
+              <button
+                type="button"
+                aria-label="Nitro Boost"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setNitroHeld(true);
+                  onKartInput({ boost: true });
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  setNitroHeld(false);
+                  onKartInput({ boost: false });
+                }}
+                onPointerCancel={() => {
+                  setNitroHeld(false);
+                  onKartInput({ boost: false });
+                }}
+                className={`h-11 px-3 rounded-xl border font-bold text-[11px] flex items-center gap-1 shadow-md transition-transform ${
+                  nitroHeld || kartBoosting
+                    ? 'bg-sky-400 border-white text-slate-950 scale-95'
+                    : kartBoostFuel > 8
+                      ? 'bg-slate-950/70 backdrop-blur-sm border-sky-400/50 text-sky-300'
+                      : 'bg-slate-950/50 border-white/10 text-slate-500'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>NITRO</span>
+              </button>
+            </div>
 
-                <div className={`absolute bottom-[6px] ${isLefty ? 'left-[124px]' : 'right-[124px]'}`}>
-                  {sprintButton}
-                </div>
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                aria-label="Brake or Reverse"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setBrakeHeld(true);
+                  onKartInput({ brake: 1 });
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  setBrakeHeld(false);
+                  onKartInput({ brake: 0 });
+                }}
+                onPointerCancel={() => {
+                  setBrakeHeld(false);
+                  onKartInput({ brake: 0 });
+                }}
+                className={`w-13 h-13 rounded-2xl border-2 font-bold text-[11px] flex items-center justify-center shadow-lg transition-transform ${
+                  brakeHeld
+                    ? 'bg-rose-500 border-white text-white scale-95'
+                    : 'bg-slate-950/70 backdrop-blur-sm border-rose-400/50 text-rose-300'
+                }`}
+              >
+                BRK
+              </button>
 
-                {reloadButton && (
-                  <div className={`absolute bottom-[58px] ${isLefty ? 'left-[60px]' : 'right-[60px]'}`}>
-                    {reloadButton}
-                  </div>
-                )}
-
-                {swapButton && (
-                  <div className={`absolute bottom-[68px] ${isLefty ? 'left-0' : 'right-0'}`}>{swapButton}</div>
-                )}
-              </div>
-            )}
+              <button
+                type="button"
+                aria-label="Gas Pedal"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setGasHeld(true);
+                  onKartInput({ throttle: 1 });
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  setGasHeld(false);
+                  onKartInput({ throttle: 0 });
+                }}
+                onPointerCancel={() => {
+                  setGasHeld(false);
+                  onKartInput({ throttle: 0 });
+                }}
+                className={`w-16 h-16 rounded-2xl border-2 font-display font-bold text-xs flex items-center justify-center shadow-lg transition-transform ${
+                  gasHeld
+                    ? 'bg-emerald-400 border-white text-slate-950 scale-95'
+                    : 'bg-emerald-500/80 border-white/55 text-slate-950'
+                }`}
+              >
+                GAS
+              </button>
+            </div>
           </div>
         </>
+      ) : (
+        showControls && (
+          <>
+            {/* Compact Virtual Movement Joystick */}
+            <div
+              style={{
+                opacity: controlOpacity,
+                transform: `translate(${hudPrefs.joystickOffset.x}px, ${hudPrefs.joystickOffset.y}px) scale(${hudPrefs.joystickScale})`,
+                transformOrigin: isLefty ? 'bottom right' : 'bottom left',
+              }}
+              className={`absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] ${
+                isLefty
+                  ? 'right-[max(0.9rem,env(safe-area-inset-right))]'
+                  : 'left-[max(0.9rem,env(safe-area-inset-left))]'
+              } w-24 h-24 rounded-full border bg-slate-950/35 backdrop-blur-[2px] flex items-center justify-center pointer-events-auto touch-none ${
+                customizing ? 'border-amber-400 ring-2 ring-amber-400/40 cursor-grab' : 'border-white/20'
+              }`}
+              onPointerDown={handleJoyDown}
+              onPointerMove={handleJoyMove}
+              onPointerUp={handleJoyUp}
+              onPointerCancel={handleJoyUp}
+            >
+              {customizing && (
+                <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 whitespace-nowrap">
+                  <Move className="w-2.5 h-2.5" /> Move
+                </span>
+              )}
+              <div
+                className={`w-10 h-10 rounded-full border shadow-md transition-transform duration-75 ${
+                  knob.active ? 'bg-amber-400/95 border-white scale-105' : 'bg-white/75 border-white/60'
+                }`}
+                style={{
+                  transform: `translate(${knob.x}px, ${knob.y}px)`,
+                }}
+              />
+            </div>
+
+            {/* Compact Action Buttons Cluster */}
+            <div
+              onPointerDown={handleActionsDragDown}
+              onPointerMove={handleActionsDragMove}
+              onPointerUp={handleActionsDragUp}
+              onPointerCancel={handleActionsDragUp}
+              style={{
+                opacity: controlOpacity,
+                transform: `translate(${hudPrefs.actionsOffset.x}px, ${hudPrefs.actionsOffset.y}px) scale(${hudPrefs.buttonScale})`,
+                transformOrigin: isLefty ? 'bottom left' : 'bottom right',
+              }}
+              className={`absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] ${
+                isLefty
+                  ? 'left-[max(0.9rem,env(safe-area-inset-left))]'
+                  : 'right-[max(0.9rem,env(safe-area-inset-right))]'
+              } pointer-events-auto touch-none ${
+                customizing ? 'p-2 rounded-2xl border border-dashed border-sky-400 bg-slate-950/35 cursor-grab' : ''
+              }`}
+            >
+              {customizing && (
+                <span className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 whitespace-nowrap">
+                  <Move className="w-2.5 h-2.5" /> Buttons
+                </span>
+              )}
+
+              {isCompact ? (
+                <div className={`flex flex-col gap-2 ${isLefty ? 'items-start' : 'items-end'}`}>
+                  {contextButtons}
+                  <div className="flex items-center gap-2">
+                    {sprintButton}
+                    {swapButton}
+                    {reloadButton}
+                  </div>
+                  {!isRiding && (
+                    <div className="flex items-end gap-2.5">
+                      {jumpButton}
+                      {primaryFireButton}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Ergonomic Arc Layout (or Mirrored Lefty Arc) */
+                <div className="relative w-[178px] h-[156px]">
+                  <div className={`absolute bottom-[122px] ${isLefty ? 'left-0' : 'right-0'}`}>
+                    {contextButtons}
+                  </div>
+
+                  {!isRiding && (
+                    <>
+                      <div className={`absolute bottom-0 ${isLefty ? 'left-0' : 'right-0'}`}>{primaryFireButton}</div>
+                      <div className={`absolute bottom-[4px] ${isLefty ? 'left-[70px]' : 'right-[70px]'}`}>
+                        {jumpButton}
+                      </div>
+                    </>
+                  )}
+
+                  <div className={`absolute bottom-[6px] ${isLefty ? 'left-[124px]' : 'right-[124px]'}`}>
+                    {sprintButton}
+                  </div>
+
+                  {reloadButton && (
+                    <div className={`absolute bottom-[58px] ${isLefty ? 'left-[60px]' : 'right-[60px]'}`}>
+                      {reloadButton}
+                    </div>
+                  )}
+
+                  {swapButton && (
+                    <div className={`absolute bottom-[68px] ${isLefty ? 'left-0' : 'right-0'}`}>{swapButton}</div>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )
       )}
 
       {/* HUD Customization Floating Panel */}

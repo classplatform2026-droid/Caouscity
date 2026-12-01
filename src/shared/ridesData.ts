@@ -1,4 +1,9 @@
 import type { BoxCollider, CylinderCollider, RampCollider } from './chaosCityData.ts';
+import {
+  createInitialRapidsState,
+  stepRapidsSimulation,
+  type RapidsStateSnapshot,
+} from './rapidsData.ts';
 
 export interface Vec3 {
   x: number;
@@ -45,6 +50,7 @@ export interface TowerStateSnapshot {
 export interface RidesStateSnapshot {
   coaster: CoasterStateSnapshot;
   tower: TowerStateSnapshot;
+  rapids: RapidsStateSnapshot;
 }
 
 export const COASTER_SEAT_COUNT = 8; // 4 cars x 2 seats per car
@@ -721,6 +727,7 @@ export function createInitialRidesState(): RidesStateSnapshot {
       phaseTimer: 0,
       seats: {},
     },
+    rapids: createInitialRapidsState(),
   };
 }
 
@@ -734,6 +741,11 @@ export interface RidesSimEvents {
   towerDrop?: boolean;
   towerBraked?: boolean;
   towerFinished?: boolean;
+  rapidsLaunched?: boolean;
+  rapidsDrop?: boolean;
+  rapidsWaterfall?: boolean;
+  rapidsBumped?: boolean;
+  rapidsFinished?: boolean;
 }
 
 export function stepRidesSimulation(
@@ -900,6 +912,16 @@ export function stepRidesSimulation(
       t.phase = 'boarding';
       t.phaseTimer = towerRiderCount > 0 ? 4.5 : 0;
     }
+  }
+
+  // === 3. EXTREME WATER RAPIDS SIMULATION ===
+  if (state.rapids) {
+    const rEv = stepRapidsSimulation(state.rapids, dt, activePlayerIds);
+    if (rEv.launched) events.rapidsLaunched = true;
+    if (rEv.dropped) events.rapidsDrop = true;
+    if (rEv.waterfall) events.rapidsWaterfall = true;
+    if (rEv.bumped) events.rapidsBumped = true;
+    if (rEv.finished) events.rapidsFinished = true;
   }
 
   return events;

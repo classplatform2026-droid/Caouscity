@@ -769,6 +769,16 @@ export function stepWhackAMoleState(mole: WhackAMoleState, dt: number): boolean 
   return false;
 }
 
+function findCityActor(
+  actors: Array<{ id: string; x: number; y: number; z: number; alive: boolean }>,
+  id: string
+): { id: string; x: number; y: number; z: number; alive: boolean } | null {
+  for (let i = 0; i < actors.length; i++) {
+    if (actors[i].id === id) return actors[i];
+  }
+  return null;
+}
+
 export function stepCityFeaturesSimulation(
   state: CityFeaturesStateSnapshot,
   dt: number,
@@ -777,13 +787,12 @@ export function stepCityFeaturesSimulation(
   nowMs: number
 ): CitySimEvents {
   const events: CitySimEvents = {};
-  const actorMap = new Map<string, { id: string; x: number; y: number; z: number; alive: boolean }>();
-  for (const a of actors) actorMap.set(a.id, a);
 
   // 1. Loose Shop World Items physics
-  for (const item of state.shopItems) {
+  for (let i = 0; i < state.shopItems.length; i++) {
+    const item = state.shopItems[i];
     if (item.holderId) {
-      const holder = actorMap.get(item.holderId);
+      const holder = findCityActor(actors, item.holderId);
       if (!holder || !holder.alive) {
         item.holderId = null;
         item.vy = 2.0;
@@ -814,9 +823,10 @@ export function stepCityFeaturesSimulation(
   }
 
   // 2. Unmounted Skateboards coast friction
-  for (const board of state.skateboards) {
+  for (let i = 0; i < state.skateboards.length; i++) {
+    const board = state.skateboards[i];
     if (board.riderId) {
-      const rider = actorMap.get(board.riderId);
+      const rider = findCityActor(actors, board.riderId);
       if (!rider || !rider.alive) {
         board.riderId = null;
         board.trickPitch = 0;
@@ -827,8 +837,9 @@ export function stepCityFeaturesSimulation(
     if (Math.abs(board.vx) > 0.02 || Math.abs(board.vz) > 0.02) {
       board.x += board.vx * dt;
       board.z += board.vz * dt;
-      board.vx *= Math.max(0, 1 - 3.2 * dt);
-      board.vz *= Math.max(0, 1 - 3.2 * dt);
+      const damp = Math.max(0, 1 - 3.2 * dt);
+      board.vx *= damp;
+      board.vz *= damp;
       board.x = Math.max(-56, Math.min(56, board.x));
       board.z = Math.max(-56, Math.min(56, board.z));
     }

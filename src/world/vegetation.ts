@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { getTerrainHeightAt } from '../shared/chaosCityData';
+import { createBarkTexture } from './textures';
+import { BatchCollector, RenderCache } from './renderCache';
 
-export function buildVegetation(scene: THREE.Scene) {
+export function buildVegetation(scene: THREE.Scene, maxAniso = 4, cache?: RenderCache) {
+  const structTarget: THREE.Object3D = cache ? cache.zones.cityStructures : scene;
+  const detailTarget: THREE.Group = cache ? cache.zones.cityDetails : (scene as unknown as THREE.Group);
+  const barkTex = createBarkTexture(maxAniso);
+
   // 1. Multi-Lobe Organic Oak Trees (InstancedMesh trunks, root flares & 3-cluster canopies)
   const oakCoords: Array<[number, number, number]> = [
     [-22, -28, 1.1],
@@ -21,7 +27,7 @@ export function buildVegetation(scene: THREE.Scene) {
     [26, 51, 1.15],
     // Outer ring landscape trees beyond boundary
     [-68, -50, 1.4],
-    [-72, 10, 1.5],
+    [-72, 24, 1.4],
     [68, -32, 1.4],
     [70, 22, 1.45],
     [-18, -70, 1.5],
@@ -32,19 +38,21 @@ export function buildVegetation(scene: THREE.Scene) {
 
   const trunkGeo = new THREE.CylinderGeometry(0.28, 0.44, 2.8, 7);
   const rootGeo = new THREE.CylinderGeometry(0.45, 0.72, 0.55, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.88 });
+  const trunkMat = new THREE.MeshStandardMaterial({ map: barkTex, roughness: 0.92 });
   const crownGeo = new THREE.DodecahedronGeometry(1.35, 1);
-  const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.74 });
+  const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
 
   const oakTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, oakCoords.length);
   const oakRoots = new THREE.InstancedMesh(rootGeo, trunkMat, oakCoords.length);
   const oakCrowns = new THREE.InstancedMesh(crownGeo, crownMat, oakCoords.length * 3);
   oakTrunks.castShadow = true;
   oakCrowns.castShadow = true;
+  cache?.registerDetailShadowCaster(oakTrunks);
+  cache?.registerDetailShadowCaster(oakCrowns);
 
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
-  const canopyPalette = [0x22c55e, 0x4ade80, 0x16a34a, 0x34d399];
+  const canopyPalette = [0x2d6a32, 0x3b7d3c, 0x245829, 0x4b8a42, 0x5c7c32];
 
   oakCoords.forEach(([x, z, s], i) => {
     const y = getTerrainHeightAt(x, z);
@@ -78,7 +86,7 @@ export function buildVegetation(scene: THREE.Scene) {
   oakTrunks.computeBoundingSphere();
   oakRoots.computeBoundingSphere();
   oakCrowns.computeBoundingSphere();
-  scene.add(oakTrunks, oakRoots, oakCrowns);
+  structTarget.add(oakTrunks, oakRoots, oakCrowns);
 
   // 2. 3-Tier Layered Alpine Pine Trees (InstancedMesh)
   const pineCoords: Array<[number, number, number]> = [
@@ -88,7 +96,7 @@ export function buildVegetation(scene: THREE.Scene) {
     [55, -52, 1.3],
     [-55, 52, 1.25],
     [55, 52, 1.25],
-    [-66, -18, 1.4],
+    [-66, -24, 1.4],
     [66, -6, 1.35],
     [66, 48, 1.4],
     [-66, 42, 1.4],
@@ -98,10 +106,11 @@ export function buildVegetation(scene: THREE.Scene) {
   const pineTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, pineCoords.length);
   const pineCone = new THREE.InstancedMesh(
     new THREE.ConeGeometry(1.45, 2.3, 7),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 }),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
     pineCoords.length * 3
   );
   pineCone.castShadow = true;
+  cache?.registerDetailShadowCaster(pineCone);
 
   pineCoords.forEach(([x, z, s], i) => {
     const y = getTerrainHeightAt(x, z);
@@ -123,13 +132,13 @@ export function buildVegetation(scene: THREE.Scene) {
       dummy.updateMatrix();
       const idx = i * 3 + tIdx;
       pineCone.setMatrixAt(idx, dummy.matrix);
-      tint.setHex(tIdx === 0 ? 0x166534 : tIdx === 1 ? 0x15803d : 0x22c55e);
+      tint.setHex(tIdx === 0 ? 0x1b4332 : tIdx === 1 ? 0x2d6a4f : 0x40916c);
       pineCone.setColorAt(idx, tint);
     });
   });
   pineTrunk.computeBoundingSphere();
   pineCone.computeBoundingSphere();
-  scene.add(pineTrunk, pineCone);
+  structTarget.add(pineTrunk, pineCone);
 
   // 3. Bushes & Hedges (InstancedMesh)
   const bushCoords: Array<[number, number]> = [
@@ -169,7 +178,7 @@ export function buildVegetation(scene: THREE.Scene) {
     bushes.setMatrixAt(i, dummy.matrix);
   });
   bushes.computeBoundingSphere();
-  scene.add(bushes);
+  detailTarget.add(bushes);
 
   // 4. Colorful Outskirts Rocks (InstancedMesh)
   const rockCoords: Array<[number, number, number]> = [
@@ -198,7 +207,7 @@ export function buildVegetation(scene: THREE.Scene) {
     rocks.setMatrixAt(i, dummy.matrix);
   });
   rocks.computeBoundingSphere();
-  scene.add(rocks);
+  structTarget.add(rocks);
 
   // 5. Meadow Tall Grass Tufts & Wildflower Clusters (InstancedMesh, zero physics collision)
   const meadowSpots: Array<[number, number]> = [];
@@ -252,10 +261,13 @@ export function buildVegetation(scene: THREE.Scene) {
   });
   tufts.computeBoundingSphere();
   flowers.computeBoundingSphere();
-  scene.add(tufts, flowers);
+  detailTarget.add(tufts, flowers);
 
-  // 6. Short Decorative Residential Picket Fences flush beside front cottage facades (clear of doors/walkways)
-  const picketMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
+  // 6. Short Decorative Residential Picket Fences flush beside front cottage facades (InstancedMesh batched)
+  const picketMat = cache ? cache.stdMat(0xf8fafc, { roughness: 0.65 }) : new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
+  const unitRailGeo = cache ? cache.boxGeo(1, 0.08, 0.06) : new THREE.BoxGeometry(1, 0.08, 0.06);
+  const slatGeo = cache ? cache.boxGeo(0.11, 0.75, 0.08) : new THREE.BoxGeometry(0.11, 0.75, 0.08);
+  const fenceBatch = cache ? cache.createBatch() : new BatchCollector();
   const picketStrips: Array<{ x1: number; x2: number; z: number }> = [
     { x1: -33.7, x2: -31.1, z: -9.15 },
     { x1: -26.9, x2: -24.3, z: -9.15 },
@@ -264,13 +276,10 @@ export function buildVegetation(scene: THREE.Scene) {
   ];
   for (const ps of picketStrips) {
     const len = ps.x2 - ps.x1;
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(len, 0.08, 0.06), picketMat);
-    rail.position.set((ps.x1 + ps.x2) * 0.5, 0.48, ps.z);
-    scene.add(rail);
+    fenceBatch.add(unitRailGeo, picketMat, (ps.x1 + ps.x2) * 0.5, 0.48, ps.z, 0, 0, 0, len, 1, 1);
     for (let px = ps.x1 + 0.15; px <= ps.x2 - 0.1; px += 0.36) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.75, 0.08), picketMat);
-      slat.position.set(px, 0.375, ps.z);
-      scene.add(slat);
+      fenceBatch.add(slatGeo, picketMat, px, 0.375, ps.z);
     }
   }
+  fenceBatch.flushTo(detailTarget);
 }

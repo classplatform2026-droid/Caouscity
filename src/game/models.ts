@@ -13,6 +13,7 @@ export interface PlayerVisualRefs {
   nameplate: THREE.Sprite;
   plungerHolder: THREE.Group;
   shadowPlane: THREE.Mesh;
+  setLod: (detailVisible: boolean, nameplateVisible: boolean) => void;
 }
 
 export function createPlayerModel(
@@ -133,6 +134,10 @@ export function createPlayerModel(
   shadowPlane.position.y = 0.03;
   root.add(shadowPlane);
 
+  const detailParts: THREE.Object3D[] = [belt, pack, cap, visor, gunMini];
+  let lastDetail = true;
+  let lastNameplate = true;
+
   return {
     root,
     bodyGroup,
@@ -144,6 +149,18 @@ export function createPlayerModel(
     nameplate,
     plungerHolder,
     shadowPlane,
+    setLod: (detailVisible: boolean, nameplateVisible: boolean) => {
+      if (lastDetail !== detailVisible) {
+        lastDetail = detailVisible;
+        for (let i = 0; i < detailParts.length; i++) {
+          detailParts[i].visible = detailVisible;
+        }
+      }
+      if (lastNameplate !== nameplateVisible) {
+        lastNameplate = nameplateVisible;
+        nameplate.visible = nameplateVisible;
+      }
+    },
   };
 }
 

@@ -42,6 +42,20 @@ import {
   getCoasterSeatTransform,
   getTowerSeatTransform,
   stepRidesSimulation,
+  RAPIDS_SEAT_COUNT,
+  RAPIDS_STATION,
+  evaluateRapidsTrack,
+  getRapidsSeatTransform,
+  KART_CHECKPOINT_COUNT,
+  KART_COLOR_PRESETS,
+  KART_MAX_COUNT,
+  STARTING_GRID_SLOTS,
+  TRACK_CHECKPOINTS,
+  TRACK_SAMPLES,
+  clampKartToCircuit,
+  createInitialRaceState,
+  queryTrackSurface,
+  resolveKartPairCollision,
 } from './src/shared/gameConfig.ts';
 import type {
   ArcadeGameId,
@@ -50,6 +64,8 @@ import type {
   MatchPhase,
   ParkStateSnapshot,
   PlayerSnapshot,
+  RacePlayerProgress,
+  RaceStateSnapshot,
   RidesStateSnapshot,
   RoomSettings,
   RoomStatePayload,
@@ -108,6 +124,7 @@ interface ServerRoom {
   city: CityFeaturesStateSnapshot;
   airHockeyInputs: Record<string, { x: number; y: number }>;
   rides: RidesStateSnapshot;
+  race: RaceStateSnapshot;
   teamScores: [number, number];
   winnerId?: string;
   winnerTeam?: 0 | 1;
@@ -253,6 +270,7 @@ function serializeRoom(room: ServerRoom): RoomStatePayload {
       soakedUntil: p.soakedUntil,
       respawnAt: p.respawnAt,
       coins: p.coins,
+      kartColorId: p.kartColorId,
     });
   }
   return {
@@ -270,6 +288,7 @@ function serializeRoom(room: ServerRoom): RoomStatePayload {
     park: room.park,
     city: room.city,
     rides: room.rides,
+    race: room.race,
     serverTime: Date.now(),
   };
 }
@@ -353,6 +372,20 @@ function releasePlayerParkClaims(room: ServerRoom, player: ServerPlayer) {
   for (const [sid, pid] of Object.entries(room.rides.tower.seats)) {
     if (pid === player.id) delete room.rides.tower.seats[sid];
   }
+  for (const [sid, pid] of Object.entries(room.rides.rapids.raft.seats)) {
+    if (pid === player.id) delete room.rides.rapids.raft.seats[sid];
+  }
+  for (const k of room.race.karts) {
+    if (k.driverId === player.id) {
+      k.driverId = null;
+      k.driverName = null;
+      k.speed = 0;
+      k.vx = 0;
+      k.vz = 0;
+      k.drifting = false;
+      k.boosting = false;
+    }
+  }
 }
 
 function checkPointHitsWorld(
@@ -399,6 +432,88 @@ async function startServer() {
     pingTimeout: 10000,
   });
 
+  function sortAndRankStandings(race: RaceStateSnapshot) {
+    race.standings.sort((a, b) => {
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      if (a.finished && b.finished) {
+        return (a.finishTimeMs ?? Number.MAX_SAFE_INTEGER) - (b.finishTimeMs ?? Number.MAX_SAFE_INTEGER);
+      }
+      return b.totalProgress - a.totalProgress;
+    });
+    for (let i = 0; i < race.standings.length; i++) {
+      race.standings[i].rank = i + 1;
+    }
+  }
+
+  function initRaceForRoom(room: ServerRoom) {
+    const laps = room.settings.lapCount && [3, 4, 5].includes(room.settings.lapCount) ? room.settings.lapCount : 3;
+    room.race = createInitialRaceState(laps);
+    if (room.settings.mode !== 'race') return;
+
+    room.race.active = true;
+    const standings: RacePlayerProgress[] = [];
+    let idx = 0;
+    for (const p of room.players.values()) {
+      const slot = idx % KART_MAX_COUNT;
+      const grid = STARTING_GRID_SLOTS[slot];
+      const preset =
+        KART_COLOR_PRESETS.find((c) => c.id === p.kartColorId) ??
+        KART_COLOR_PRESETS[slot % KART_COLOR_PRESETS.length];
+      const kart = room.race.karts[slot];
+      if (kart && grid) {
+        kart.driverId = p.id;
+        kart.driverName = p.name;
+        kart.colorId = preset.id;
+        kart.bodyColor = preset.body;
+        kart.accentColor = preset.accent;
+        kart.x = grid.x;
+        kart.y = grid.y;
+        kart.z = grid.z;
+        kart.yaw = grid.yaw;
+        kart.pitch = 0;
+        kart.roll = 0;
+        kart.speed = 0;
+        kart.vx = 0;
+        kart.vz = 0;
+        kart.steer = 0;
+        kart.drifting = false;
+        kart.boosting = false;
+        kart.boostFuel = 100;
+        kart.parkedX = grid.x;
+        kart.parkedY = grid.y;
+        kart.parkedZ = grid.z;
+        kart.parkedYaw = grid.yaw;
+
+        p.x = grid.x;
+        p.y = grid.y + 0.15;
+        p.z = grid.z;
+        p.yaw = grid.yaw;
+      }
+
+      standings.push({
+        playerId: p.id,
+        name: p.name,
+        color: p.color,
+        kartColorId: preset.id,
+        slot,
+        lap: 1,
+        nextCheckpoint: 0,
+        passedCheckpointsInLap: 0,
+        progressS: 0,
+        totalProgress: 0,
+        lapStartAt: 0,
+        currentLapMs: 0,
+        bestLapMs: null,
+        lapTimesMs: [],
+        finished: false,
+        finishTimeMs: null,
+        rank: slot + 1,
+      });
+      idx++;
+    }
+    room.race.standings = standings;
+  }
+
   function startCountdown(room: ServerRoom) {
     if (room.phase !== 'lobby') return;
     room.phase = 'countdown';
@@ -418,13 +533,18 @@ async function startServer() {
     for (const p of room.players.values()) {
       resetPlayerForMatch(p, room, idx++);
     }
+    initRaceForRoom(room);
     io.to(room.code).emit('room:state', serializeRoom(room));
   }
 
   function finishMatch(room: ServerRoom) {
+    if (room.phase === 'results') return;
     room.phase = 'results';
     room.projectiles = [];
-    if (room.settings.mode === 'team') {
+    if (room.settings.mode === 'race') {
+      sortAndRankStandings(room.race);
+      room.winnerId = room.race.standings[0]?.playerId;
+    } else if (room.settings.mode === 'team') {
       room.winnerTeam = room.teamScores[0] >= room.teamScores[1] ? 0 : 1;
     } else {
       let best: ServerPlayer | null = null;
@@ -595,6 +715,7 @@ async function startServer() {
           mode,
           allWeaponsUnlocked: Boolean(payload?.allWeaponsUnlocked),
           matchDurationSec: GAME_MODES[mode].matchDurationSec,
+          lapCount: 3,
         };
 
         const playerId = token;
@@ -605,6 +726,7 @@ async function startServer() {
           token,
           name,
           color: PLAYER_COLORS[0],
+          kartColorId: KART_COLOR_PRESETS[0].id,
           team: 0,
           ready: false,
           connected: true,
@@ -654,6 +776,7 @@ async function startServer() {
           city: createInitialCityFeaturesState(),
           airHockeyInputs: {},
           rides: createInitialRidesState(),
+          race: createInitialRaceState(3),
           teamScores: [0, 0],
           lastTickAt: Date.now(),
           autoStartTriggered: false,
@@ -715,6 +838,10 @@ async function startServer() {
         const team: 0 | 1 = team0Count <= team1Count ? 0 : 1;
         const usedColors = new Set(Array.from(room.players.values()).map((p) => p.color));
         const color = PLAYER_COLORS.find((c) => !usedColors.has(c)) ?? PLAYER_COLORS[index % PLAYER_COLORS.length];
+        const usedKartColors = new Set(Array.from(room.players.values()).map((p) => p.kartColorId));
+        const kartPreset =
+          KART_COLOR_PRESETS.find((c) => !usedKartColors.has(c.id)) ??
+          KART_COLOR_PRESETS[index % KART_COLOR_PRESETS.length];
 
         const player: ServerPlayer = {
           id: token,
@@ -722,6 +849,7 @@ async function startServer() {
           token,
           name,
           color,
+          kartColorId: kartPreset.id,
           team,
           ready: false,
           connected: true,
@@ -821,11 +949,27 @@ async function startServer() {
       if (typeof payload?.allWeaponsUnlocked === 'boolean') {
         room.settings.allWeaponsUnlocked = payload.allWeaponsUnlocked;
       }
+      if (typeof payload?.lapCount === 'number' && [3, 4, 5].includes(payload.lapCount)) {
+        room.settings.lapCount = payload.lapCount;
+      }
 
       for (const p of room.players.values()) {
         p.unlockedWeapons = getUnlockedWeapons(room.settings, 0);
         p.weapon = room.settings.mode === 'slipper' ? 'slipper' : 'banana';
       }
+      io.to(room.code).emit('room:state', serializeRoom(room));
+    });
+
+    socket.on('room:kartColor', (payload) => {
+      const link = socketToPlayer.get(socket.id);
+      if (!link) return;
+      const room = rooms.get(link.roomCode);
+      if (!room || room.phase !== 'lobby') return;
+      const player = room.players.get(link.playerId);
+      if (!player) return;
+      const preset = KART_COLOR_PRESETS.find((c) => c.id === payload?.colorId);
+      if (!preset) return;
+      player.kartColorId = preset.id;
       io.to(room.code).emit('room:state', serializeRoom(room));
     });
 
@@ -871,6 +1015,7 @@ async function startServer() {
       room.city = createInitialCityFeaturesState();
       room.airHockeyInputs = {};
       room.rides = createInitialRidesState();
+      room.race = createInitialRaceState(room.settings.lapCount || 3);
       let idx = 0;
       for (const p of room.players.values()) {
         p.ready = false;
@@ -1551,6 +1696,265 @@ async function startServer() {
         tower.phaseTimer = 0.95;
         io.to(room.code).emit('rides:sfx', { kind: 'tower_lock', playerId: player.id });
         io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'rapids_board') {
+        const rapids = room.rides.rapids.raft;
+        if (rapids.phase !== 'boarding' && rapids.phase !== 'exiting') return;
+        const dist = Math.hypot(player.x - RAPIDS_STATION.interactX, player.z - RAPIDS_STATION.interactZ);
+        if (dist > 8.0 || Math.abs(player.y - RAPIDS_STATION.interactY) > 2.8) return;
+        if (Object.values(rapids.seats).includes(player.id)) return;
+
+        let chosenSeat: string | null = null;
+        for (let i = 0; i < RAPIDS_SEAT_COUNT; i++) {
+          const sid = `rapids-${i}`;
+          if (!rapids.seats[sid]) {
+            chosenSeat = sid;
+            break;
+          }
+        }
+        if (!chosenSeat) return;
+
+        releasePlayerParkClaims(room, player);
+        rapids.seats[chosenSeat] = player.id;
+        if (rapids.phase === 'exiting') {
+          rapids.phase = 'boarding';
+          rapids.exitingRemaining = 0;
+          rapids.boardingRemaining = 6.0;
+        } else if (rapids.boardingRemaining <= 0) {
+          rapids.boardingRemaining = 6.0;
+        }
+        const idx = Number(chosenSeat.split('-')[1]) || 0;
+        const tf = getRapidsSeatTransform(idx, rapids);
+        player.x = tf.pos.x;
+        player.y = tf.pos.y;
+        player.z = tf.pos.z;
+        io.to(room.code).emit('rides:sfx', { kind: 'latch', ride: 'rapids', playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'rapids_exit') {
+        const rapids = room.rides.rapids.raft;
+        if (rapids.phase !== 'boarding' && rapids.phase !== 'exiting') return;
+        let wasSeated = false;
+        for (const [sid, pid] of Object.entries(rapids.seats)) {
+          if (pid === player.id) {
+            delete rapids.seats[sid];
+            wasSeated = true;
+          }
+        }
+        if (!wasSeated) return;
+        player.x = RAPIDS_STATION.exitX;
+        player.y = RAPIDS_STATION.exitY;
+        player.z = RAPIDS_STATION.exitZ;
+        player.vx = 0;
+        player.vy = 0;
+        player.vz = 0;
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'rapids_launch') {
+        const rapids = room.rides.rapids.raft;
+        if (rapids.phase !== 'boarding') return;
+        if (!Object.values(rapids.seats).includes(player.id)) return;
+        const start = evaluateRapidsTrack(0);
+        rapids.phase = 'running';
+        rapids.boardingRemaining = 0;
+        rapids.vx = start.tangent.x * 6.5;
+        rapids.vy = start.tangent.y * 6.5;
+        rapids.vz = start.tangent.z * 6.5;
+        io.to(room.code).emit('rides:sfx', { kind: 'rapids_launch', playerId: player.id });
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      }
+    });
+
+    socket.on('kart:interact', (payload) => {
+      const link = socketToPlayer.get(socket.id);
+      if (!link) return;
+      const room = rooms.get(link.roomCode);
+      if (!room || room.phase !== 'playing') return;
+      const player = room.players.get(link.playerId);
+      if (!player || !player.alive) return;
+
+      const kind = String(payload?.kind || '');
+      if (kind === 'enter') {
+        const kartId = String(payload?.kartId || '');
+        const kart = room.race.karts.find((k) => k.id === kartId);
+        if (!kart) return;
+        if (kart.driverId && kart.driverId !== player.id) return;
+        if (Math.hypot(player.x - kart.x, player.z - kart.z) > 5.8 || Math.abs(player.y - kart.y) > 3.2) return;
+
+        releasePlayerParkClaims(room, player);
+        kart.driverId = player.id;
+        kart.driverName = player.name;
+        player.x = kart.x;
+        player.y = kart.y + 0.15;
+        player.z = kart.z;
+        player.yaw = kart.yaw;
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      } else if (kind === 'exit') {
+        if (room.settings.mode === 'race') return;
+        const kart = room.race.karts.find((k) => k.driverId === player.id);
+        if (!kart) return;
+        kart.driverId = null;
+        kart.driverName = null;
+        kart.speed = 0;
+        kart.vx = 0;
+        kart.vz = 0;
+        kart.drifting = false;
+        kart.boosting = false;
+        const sideX = Math.cos(kart.yaw);
+        const sideZ = -Math.sin(kart.yaw);
+        const resolved = resolveStaticOverlap(
+          kart.x - sideX * 1.9,
+          kart.y,
+          kart.z - sideZ * 1.9,
+          Date.now() / 1000,
+          buildDoorClosedMask(room.doors),
+          true
+        );
+        player.x = resolved.x;
+        player.y = resolved.y;
+        player.z = resolved.z;
+        player.vx = 0;
+        player.vy = 0;
+        player.vz = 0;
+        io.to(room.code).emit('room:state', serializeRoom(room));
+      }
+    });
+
+    socket.on('kart:state', (payload) => {
+      const link = socketToPlayer.get(socket.id);
+      if (!link) return;
+      const room = rooms.get(link.roomCode);
+      if (!room || room.phase !== 'playing') return;
+      const player = room.players.get(link.playerId);
+      if (!player || !player.alive) return;
+
+      const kart = room.race.karts.find((k) => k.driverId === player.id);
+      if (!kart) return;
+
+      const nx = Number(payload?.x);
+      const ny = Number(payload?.y);
+      const nz = Number(payload?.z);
+      const nyaw = Number(payload?.yaw);
+      const npitch = Number(payload?.pitch);
+      const nroll = Number(payload?.roll);
+      const nspeed = Number(payload?.speed);
+      const nvx = Number(payload?.vx);
+      const nvz = Number(payload?.vz);
+      const nsteer = Number(payload?.steer);
+      const nboostFuel = Number(payload?.boostFuel);
+      const sampleIdx = Number.isFinite(Number(payload?.sampleIdx)) ? Math.floor(Number(payload.sampleIdx)) : -1;
+
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return;
+
+      const now = Date.now();
+      const dtSec = Math.min(0.4, Math.max(0.02, (now - player.lastMoveAt) / 1000));
+      player.lastMoveAt = now;
+
+      const dx = nx - kart.x;
+      const dz = nz - kart.z;
+      const dist = Math.hypot(dx, dz);
+      const maxStep = Math.max(8, dtSec * 42 + 4);
+      let tx = nx;
+      let tz = nz;
+      if (dist > maxStep) {
+        const s = maxStep / dist;
+        tx = kart.x + dx * s;
+        tz = kart.z + dz * s;
+      }
+
+      const surf = queryTrackSurface(tx, ny, tz, sampleIdx);
+      kart.x = tx;
+      kart.y = surf.groundY + 0.02;
+      kart.z = tz;
+      kart.yaw = Number.isFinite(nyaw) ? nyaw : kart.yaw;
+      kart.pitch = Number.isFinite(npitch) ? Math.max(-0.8, Math.min(0.8, npitch)) : 0;
+      kart.roll = Number.isFinite(nroll) ? Math.max(-0.8, Math.min(0.8, nroll)) : 0;
+      kart.speed = Number.isFinite(nspeed) ? Math.max(-12, Math.min(36, nspeed)) : 0;
+      kart.vx = Number.isFinite(nvx) ? Math.max(-36, Math.min(36, nvx)) : 0;
+      kart.vz = Number.isFinite(nvz) ? Math.max(-36, Math.min(36, nvz)) : 0;
+      kart.steer = Number.isFinite(nsteer) ? Math.max(-1, Math.min(1, nsteer)) : 0;
+      kart.drifting = Boolean(payload?.drifting);
+      kart.boosting = Boolean(payload?.boosting);
+      kart.boostFuel = Number.isFinite(nboostFuel) ? Math.max(0, Math.min(100, nboostFuel)) : kart.boostFuel;
+
+      // Resolve collisions with other karts authoritatively and clamp inside circuit
+      let collided = false;
+      for (const other of room.race.karts) {
+        if (other.id === kart.id) continue;
+        if (resolveKartPairCollision(kart, other)) {
+          collided = true;
+          const qOther = clampKartToCircuit(other, dtSec, false);
+          other.y = qOther.groundY + 0.02;
+        }
+      }
+      if (collided) {
+        const qSelf = clampKartToCircuit(kart, dtSec, false);
+        kart.y = qSelf.groundY + 0.02;
+      }
+
+      player.x = kart.x;
+      player.y = kart.y + 0.15;
+      player.z = kart.z;
+      player.yaw = kart.yaw;
+      player.vx = kart.vx;
+      player.vy = 0;
+      player.vz = kart.vz;
+
+      // Authoritative Checkpoint & Lap Validation in Race Mode
+      if (room.settings.mode === 'race' && room.race.active) {
+        const prog = room.race.standings.find((s) => s.playerId === player.id);
+        if (prog && !prog.finished) {
+          const cp = TRACK_CHECKPOINTS[prog.nextCheckpoint];
+          if (cp && Math.hypot(kart.x - cp.x, kart.z - cp.z) <= cp.radius + 4.5 && Math.abs(kart.y - cp.y) < 5.2) {
+            prog.nextCheckpoint = (prog.nextCheckpoint + 1) % KART_CHECKPOINT_COUNT;
+            prog.passedCheckpointsInLap += 1;
+          }
+
+          const prevS = prog.progressS;
+          const currS = surf.sample.s;
+          const finishSample = TRACK_SAMPLES[0];
+          const nearFinish = Math.hypot(kart.x - finishSample.x, kart.z - finishSample.z) <= 14.5 && Math.abs(kart.y - finishSample.y) < 4.0;
+          const wrappedFinish = (prevS >= 0.85 && currS <= 0.15) || nearFinish;
+
+          if (prog.passedCheckpointsInLap >= KART_CHECKPOINT_COUNT && wrappedFinish) {
+            const lapStart = prog.lapStartAt || room.race.startedAt || now;
+            const lapMs = Math.max(1000, now - lapStart);
+            prog.lapTimesMs.push(lapMs);
+            if (prog.bestLapMs === null || lapMs < prog.bestLapMs) {
+              prog.bestLapMs = lapMs;
+            }
+            prog.lap += 1;
+            prog.nextCheckpoint = 0;
+            prog.passedCheckpointsInLap = 0;
+            prog.lapStartAt = now;
+            prog.currentLapMs = 0;
+            player.coins += 15;
+
+            if (prog.lap > room.race.totalLaps) {
+              prog.finished = true;
+              prog.finishTimeMs = Math.max(1000, now - (room.race.startedAt || now));
+              prog.totalProgress = room.race.totalLaps + 1;
+              sortAndRankStandings(room.race);
+              player.coins += prog.rank === 1 ? 50 : prog.rank === 2 ? 35 : prog.rank === 3 ? 20 : 10;
+              if (!room.race.finishedGraceEndsAt) {
+                room.race.finishedGraceEndsAt = now + 25000;
+              }
+              const allConnectedFinished = room.race.standings.every((s) => {
+                const rp = room.players.get(s.playerId);
+                return !rp || !rp.connected || s.finished;
+              });
+              if (allConnectedFinished) {
+                finishMatch(room);
+                return;
+              }
+            }
+          }
+
+          prog.progressS = currS;
+          if (!prog.finished) {
+            const effectiveS = prog.passedCheckpointsInLap === 0 && currS > 0.75 ? 0 : currS;
+            prog.totalProgress = prog.lap - 1 + effectiveS;
+            prog.currentLapMs = prog.lapStartAt > 0 ? Math.max(0, now - prog.lapStartAt) : 0;
+          }
+          sortAndRankStandings(room.race);
+        }
       }
     });
 
@@ -1574,7 +1978,7 @@ async function startServer() {
         for (const p of room.players.values()) {
           if (!p.alive) continue;
           if (Math.hypot(p.x - door.x, p.z - door.z) < 3.5) {
-            const fixed = resolveStaticOverlap(p.x, p.y, p.z, nowSec, mask);
+            const fixed = resolveStaticOverlap(p.x, p.y, p.z, nowSec, mask, true);
             if (Math.hypot(fixed.x - p.x, fixed.z - p.z) > 0.05) {
               p.x = fixed.x;
               p.y = fixed.y;
@@ -1611,11 +2015,13 @@ async function startServer() {
         return;
       }
 
-      // While seated on a park seat, roller coaster, or drop tower, server keeps player anchored to seat pos
+      // While seated on a park seat, roller coaster, drop tower, water rapids raft, or driving a kart, skip pedestrian move override
       const isSeated =
         Object.values(room.park.seats).includes(player.id) ||
         Object.values(room.rides.coaster.seats).includes(player.id) ||
-        Object.values(room.rides.tower.seats).includes(player.id);
+        Object.values(room.rides.tower.seats).includes(player.id) ||
+        Object.values(room.rides.rapids.raft.seats).includes(player.id) ||
+        room.race.karts.some((k) => k.driverId === player.id);
       if (isSeated) {
         player.yaw = Number.isFinite(yaw) ? yaw : player.yaw;
         player.pitch = Number.isFinite(pitch) ? Math.max(-1.5, Math.min(1.5, pitch)) : player.pitch;
@@ -1643,8 +2049,18 @@ async function startServer() {
       }
 
       const bound = ARENA_HALF_SIZE - PLAYER_RADIUS - 0.2;
-      targetX = Math.max(-bound, Math.min(bound, targetX));
-      targetZ = Math.max(-bound, Math.min(bound, targetZ));
+      const inCircuitSide = targetX > 56 || player.x > 56;
+      const inRapidsSide = targetX < -56 || player.x < -56;
+      if (inCircuitSide) {
+        targetX = Math.max(-bound, Math.min(430, targetX));
+        targetZ = Math.max(-320, Math.min(320, targetZ));
+      } else if (inRapidsSide) {
+        targetX = Math.max(-81.5, Math.min(bound, targetX));
+        targetZ = Math.max(-14.0, Math.min(14.0, targetZ));
+      } else {
+        targetX = Math.max(-bound, Math.min(bound, targetX));
+        targetZ = Math.max(-bound, Math.min(bound, targetZ));
+      }
       const targetY = Math.max(-15, Math.min(35, ny));
 
       // Enforce shared solid walls, closed doors, trees, and terrain floor on server
@@ -1653,7 +2069,8 @@ async function startServer() {
         targetY,
         targetZ,
         now / 1000,
-        buildDoorClosedMask(room.doors)
+        buildDoorClosedMask(room.doors),
+        true
       );
 
       if (Math.hypot(resolved.x - targetX, resolved.z - targetZ) > 1.2 || resolved.y - targetY > 0.8) {
@@ -1878,9 +2295,27 @@ async function startServer() {
           room.phase = 'playing';
           room.countdownRemaining = 0;
           room.timeRemaining = room.settings.matchDurationSec;
+          if (room.settings.mode === 'race' && room.race.active) {
+            room.race.startedAt = now;
+            for (const s of room.race.standings) {
+              s.lapStartAt = now;
+              s.currentLapMs = 0;
+            }
+          }
         }
       } else if (room.phase === 'playing') {
         room.timeRemaining = Math.max(0, room.timeRemaining - dt);
+        if (room.settings.mode === 'race' && room.race.active) {
+          for (const s of room.race.standings) {
+            if (!s.finished && s.lapStartAt > 0) {
+              s.currentLapMs = Math.max(0, now - s.lapStartAt);
+            }
+          }
+          sortAndRankStandings(room.race);
+          if (room.race.finishedGraceEndsAt > 0 && now >= room.race.finishedGraceEndsAt) {
+            finishMatch(room);
+          }
+        }
         if (room.timeRemaining <= 0) {
           finishMatch(room);
         }
@@ -2102,6 +2537,16 @@ async function startServer() {
             sp.z = tf.pos.z;
           }
         }
+        for (const [sid, pid] of Object.entries(room.rides.rapids.raft.seats)) {
+          const sp = room.players.get(pid);
+          if (sp && sp.alive) {
+            const idx = Number(sid.split('-')[1]) || 0;
+            const tf = getRapidsSeatTransform(idx, room.rides.rapids.raft);
+            sp.x = tf.pos.x;
+            sp.y = tf.pos.y;
+            sp.z = tf.pos.z;
+          }
+        }
         if (rideEvents.coasterLaunched) io.to(room.code).emit('rides:sfx', { kind: 'coaster_launch' });
         if (rideEvents.coasterBraked) io.to(room.code).emit('rides:sfx', { kind: 'coaster_brake' });
         if (rideEvents.coasterFinished) io.to(room.code).emit('rides:sfx', { kind: 'coaster_finish' });
@@ -2111,6 +2556,11 @@ async function startServer() {
         if (rideEvents.towerDrop) io.to(room.code).emit('rides:sfx', { kind: 'tower_drop' });
         if (rideEvents.towerBraked) io.to(room.code).emit('rides:sfx', { kind: 'tower_brake' });
         if (rideEvents.towerFinished) io.to(room.code).emit('rides:sfx', { kind: 'tower_finish' });
+        if (rideEvents.rapidsLaunched) io.to(room.code).emit('rides:sfx', { kind: 'rapids_launch' });
+        if (rideEvents.rapidsDrop) io.to(room.code).emit('rides:sfx', { kind: 'rapids_drop' });
+        if (rideEvents.rapidsWaterfall) io.to(room.code).emit('rides:sfx', { kind: 'rapids_waterfall' });
+        if (rideEvents.rapidsBumped) io.to(room.code).emit('rides:sfx', { kind: 'rapids_bump' });
+        if (rideEvents.rapidsFinished) io.to(room.code).emit('rides:sfx', { kind: 'rapids_finish' });
 
         // Dangerous Coaster Track Collision for Pedestrians
         if (room.rides.coaster.phase === 'running' && room.rides.coaster.speed > 13) {

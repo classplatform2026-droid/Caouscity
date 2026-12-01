@@ -89,6 +89,24 @@ const DEFAULT_HUD: LocalHudSnapshot = {
   rideCountdown: 0,
   rideThirdPerson: false,
   rideCanExit: false,
+  inKart: false,
+  kartId: null,
+  kartColorId: null,
+  kartSpeedKmh: 0,
+  kartBoostFuel: 100,
+  kartBoosting: false,
+  kartDrifting: false,
+  kartWrongWay: false,
+  isRaceMode: false,
+  racePhase: 'lobby',
+  raceLap: 1,
+  raceTotalLaps: 3,
+  racePosition: 1,
+  raceTotalRacers: 1,
+  raceElapsedMs: 0,
+  raceCurrentLapMs: 0,
+  raceBestLapMs: null,
+  raceStandings: [],
 };
 
 const FALLBACK_ARCADE_STATE = createInitialCityFeaturesState().arcade;
@@ -221,6 +239,12 @@ export default function App() {
       onRidesInteractEmit: (payload) => {
         socketRef.current?.emit('rides:interact', payload);
       },
+      onKartInteractEmit: (payload) => {
+        socketRef.current?.emit('kart:interact', payload);
+      },
+      onKartStateEmit: (state) => {
+        socketRef.current?.emit('kart:state', state);
+      },
       onOpenShop: () => {
         setShopOpen(true);
       },
@@ -283,7 +307,9 @@ export default function App() {
           state.doors,
           state.park,
           state.city,
-          state.rides
+          state.rides,
+          state.race,
+          state.countdownRemaining
         );
       } else {
         setShopOpen(false);
@@ -633,6 +659,8 @@ export default function App() {
           onToggleReady={() => socketRef.current?.emit('room:ready', {})}
           onStartGame={() => socketRef.current?.emit('room:start')}
           onChangeMode={(mode: GameMode) => socketRef.current?.emit('room:settings', { mode })}
+          onChangeLaps={(lapCount: number) => socketRef.current?.emit('room:settings', { lapCount })}
+          onChangeKartColor={(colorId: string) => socketRef.current?.emit('room:kartColor', { colorId })}
           onToggleAllWeapons={() =>
             socketRef.current?.emit('room:settings', {
               allWeaponsUnlocked: !roomState.settings.allWeaponsUnlocked,
@@ -683,6 +711,7 @@ export default function App() {
           onRequestAim={() => engineRef.current?.requestPointerLock()}
           onToggleRideCamera={() => engineRef.current?.toggleRideCamera()}
           onLaunchRide={() => engineRef.current?.launchCurrentRide()}
+          onExitKart={() => engineRef.current?.exitKart()}
         />
       )}
 
@@ -731,6 +760,13 @@ export default function App() {
         onCycleWeapon={() => engineRef.current?.cycleWeapon()}
         onSprintChange={(s) => engineRef.current?.setTouchSprint(s)}
         onInteractDoor={() => engineRef.current?.triggerInteractDoor()}
+        inKart={hud.inKart}
+        isRaceMode={hud.isRaceMode}
+        kartBoostFuel={hud.kartBoostFuel}
+        kartDrifting={hud.kartDrifting}
+        kartBoosting={hud.kartBoosting}
+        onKartInput={(patch) => engineRef.current?.setKartTouchInput(patch)}
+        onExitKart={() => engineRef.current?.exitKart()}
       />
 
       {/* Landscape Orientation Nudge on Narrow Portrait Mobile */}

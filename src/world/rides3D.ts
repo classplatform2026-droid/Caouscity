@@ -16,6 +16,7 @@ import {
 } from '../shared/ridesData';
 import { createHazardStripeTexture } from '../game/textures';
 import { createSignTexture } from './textures';
+import type { RenderCache } from './renderCache';
 
 export interface Rides3DHandle {
   root: THREE.Group;
@@ -26,7 +27,10 @@ export interface Rides3DHandle {
     dt: number,
     interpCoasterS: number,
     interpTowerHeight: number,
-    windIntensity: number
+    windIntensity: number,
+    camX?: number,
+    camZ?: number,
+    lowQuality?: boolean
   ) => void;
 }
 
@@ -144,10 +148,10 @@ function isPillarBlocked(x: number, z: number): boolean {
   return false;
 }
 
-export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandle {
+export function buildRides3D(scene: THREE.Scene, maxAniso: number, cache?: RenderCache): Rides3DHandle {
   const root = new THREE.Group();
   root.name = 'extreme-amusement-rides';
-  scene.add(root);
+  (cache?.zones.parkGroup ?? scene).add(root);
 
   const hazardTex = createHazardStripeTexture(maxAniso);
   hazardTex.repeat.set(4, 1);
@@ -244,6 +248,8 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
   }
   tieInst.instanceMatrix.needsUpdate = true;
   strutInst.instanceMatrix.needsUpdate = true;
+  tieInst.computeBoundingSphere();
+  strutInst.computeBoundingSphere();
   coasterGroup.add(tieInst, strutInst);
 
   // Terrain-grounded vertical support pillars (avoiding roads, pond, skate, court, gazebo, tower, buildings)
@@ -297,6 +303,8 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     });
     pInst.instanceMatrix.needsUpdate = true;
     fInst.instanceMatrix.needsUpdate = true;
+    pInst.computeBoundingSphere();
+    fInst.computeBoundingSphere();
     coasterGroup.add(pInst, fInst);
   }
 
@@ -519,6 +527,7 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
       metalness: 0.18,
       clearcoat: 0.8,
     });
+    cache?.registerClearcoatMat(bodyMat, 0.8);
 
     // Chassis base
     const base = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.24, 2.05), steelDarkMat);
@@ -678,6 +687,7 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     ringInst.setMatrixAt(i, dummy.matrix);
   }
   ringInst.instanceMatrix.needsUpdate = true;
+  ringInst.computeBoundingSphere();
   towerGroup.add(ringInst);
 
   // Magnetic Eddy-Current Copper Brake Fins on lower tower (y = 1.6..7.2m)
@@ -817,7 +827,10 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     dt,
     interpCoasterS,
     interpTowerHeight,
-    windIntensity
+    windIntensity,
+    camX,
+    camZ,
+    lowQuality
   ) => {
     // 1. Update Roller Coaster Cars & Station Gate
     const openGate = state.coaster.phase !== 'running';
@@ -836,36 +849,43 @@ export function buildRides3D(scene: THREE.Scene, maxAniso: number): Rides3DHandl
     }
 
     // Animate Danger Summit Beacons, Fire Rings, Sawblades, Laser Gates & Rail Sparks
-    summitBeaconMat.emissiveIntensity = 0.6 + 0.9 * Math.abs(Math.sin(elapsedSec * 7.5));
+    const skipFarCoasterHazards =
+      state.coaster.phase === 'boarding' &&
+      (Boolean(lowQuality) ||
+        (camX !== undefined && camZ !== undefined && Math.hypot(camX - 15, camZ + 30) > 140));
 
-    const wrapDist = (a: number, b: number) => {
-      const d = Math.abs(a - b);
-      return Math.min(d, 1 - d);
-    };
+    if (!skipFarCoasterHazards) {
+      summitBeaconMat.emissiveIntensity = 0.6 + 0.9 * Math.abs(Math.sin(elapsedSec * 7.5));
 
-    for (const fr of fireRingAnims) {
-      const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, fr.s) < 0.035;
-      fr.mat.emissiveIntensity = near ? 2.4 : 1.15 + 0.35 * Math.sin(elapsedSec * 9);
-      for (let i = 0; i < fr.flames.length; i++) {
-        const fl = fr.flames[i];
-        const flicker = (near ? 1.65 : 1.0) + 0.28 * Math.sin(elapsedSec * 18 + i * 1.3);
-        fl.scale.set(near ? 1.25 : 1, flicker, near ? 1.25 : 1);
+      const wrapDist = (a: number, b: number) => {
+        const d = Math.abs(a - b);
+        return Math.min(d, 1 - d);
+      };
+
+      for (const fr of fireRingAnims) {
+        const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, fr.s) < 0.035;
+        fr.mat.emissiveIntensity = near ? 2.4 : 1.15 + 0.35 * Math.sin(elapsedSec * 9);
+        for (let i = 0; i < fr.flames.length; i++) {
+          const fl = fr.flames[i];
+          const flicker = (near ? 1.65 : 1.0) + 0.28 * Math.sin(elapsedSec * 18 + i * 1.3);
+          fl.scale.set(near ? 1.25 : 1, flicker, near ? 1.25 : 1);
+        }
       }
-    }
 
-    for (const sb of sawbladeAnims) {
-      const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, sb.s) < 0.04;
-      const spinSpeed = near ? 16 : 8.5;
-      sb.blades[0].rotation.z += dt * spinSpeed;
-      sb.blades[1].rotation.z -= dt * spinSpeed;
-    }
+      for (const sb of sawbladeAnims) {
+        const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, sb.s) < 0.04;
+        const spinSpeed = near ? 16 : 8.5;
+        sb.blades[0].rotation.z += dt * spinSpeed;
+        sb.blades[1].rotation.z -= dt * spinSpeed;
+      }
 
-    laserMat.opacity = 0.55 + 0.4 * Math.abs(Math.sin(elapsedSec * 14));
-    for (const lg of laserGateAnims) {
-      const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, lg.s) < 0.035;
-      for (const bm of lg.beams) {
-        const sc = near ? 1.45 : 0.95;
-        bm.scale.set(sc, 1, sc);
+      laserMat.opacity = 0.55 + 0.4 * Math.abs(Math.sin(elapsedSec * 14));
+      for (const lg of laserGateAnims) {
+        const near = state.coaster.phase === 'running' && wrapDist(interpCoasterS, lg.s) < 0.035;
+        for (const bm of lg.beams) {
+          const sc = near ? 1.45 : 0.95;
+          bm.scale.set(sc, 1, sc);
+        }
       }
     }
 

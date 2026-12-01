@@ -4,6 +4,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Flag,
   Heart,
   LogOut,
   RotateCcw,
@@ -15,6 +16,7 @@ import {
 import {
   GAME_MODES,
   GameMode,
+  KART_COLOR_PRESETS,
   KillFeedItem,
   MatchPhase,
   PlayerSnapshot,
@@ -52,6 +54,7 @@ interface GameHUDProps {
   onRequestAim: () => void;
   onToggleRideCamera?: () => void;
   onLaunchRide?: () => void;
+  onExitKart?: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -61,12 +64,23 @@ function formatClock(sec: number): string {
   return `${m}:${rem.toString().padStart(2, '0')}`;
 }
 
+function formatRaceTime(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || ms < 0) return '--:--.--';
+  const totalCs = Math.floor(ms / 10);
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const sec = totalSec % 60;
+  const min = Math.floor(totalSec / 60);
+  return `${min}:${sec.toString().padStart(2, '0')}.${cs.toString().padStart(2, '0')}`;
+}
+
 function getShortModeLabel(mode: 'multiplayer' | 'practice' | 'explore', gameMode: GameMode): string {
   if (mode === 'explore') return 'Explore';
   if (mode === 'practice') return 'Range';
   if (gameMode === 'ffa') return 'FFA';
   if (gameMode === 'team') return 'Team';
   if (gameMode === 'knockout') return 'KO';
+  if (gameMode === 'race') return 'Grand Prix';
   return GAME_MODES[gameMode].name;
 }
 
@@ -97,6 +111,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onRequestAim,
   onToggleRideCamera,
   onLaunchRide,
+  onExitKart,
 }) => {
   const localPlayer = players.find((p) => p.id === localPlayerId);
   const spec = WEAPONS[hud.weapon];
@@ -104,6 +119,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const healthPct = Math.max(0, Math.min(100, (hud.health / Math.max(1, hud.maxHealth)) * 100));
   const hudVisible = hudPrefs.hudVisible;
   const surfaceStyle = { opacity: hudPrefs.hudOpacity };
+  const isRace = gameMode === 'race' || hud.isRaceMode;
+  const raceStandings = hud.raceStandings ?? [];
+  const boostPct = Math.max(0, Math.min(100, hud.kartBoostFuel ?? 0));
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
@@ -197,8 +215,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
 
-            {/* Compact Upper-Left Health Strip */}
-            {mode !== 'explore' && (
+            {/* Compact Upper-Left Health Strip (hidden when driving or in Kart Grand Prix) */}
+            {mode !== 'explore' && !hud.inKart && !isRace && (
               <div className="w-32 sm:w-44 px-2 py-1 rounded-lg bg-slate-950/65 backdrop-blur-sm border border-white/12 shadow-sm">
                 <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px] font-semibold mb-1">
                   <span className="flex items-center gap-1 text-slate-200">
@@ -233,6 +251,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             )}
 
+            {/* Compact Live Race Standings Strip (Upper-Left during Kart Grand Prix) */}
+            {isRace && raceStandings.length > 0 && (
+              <div className="w-40 sm:w-48 px-2 py-1.5 rounded-lg bg-slate-950/68 backdrop-blur-sm border border-white/12 shadow-sm space-y-0.5">
+                {raceStandings.slice(0, isTouchLayout ? 3 : 5).map((r) => {
+                  const preset = KART_COLOR_PRESETS.find((c) => c.id === r.kartColorId);
+                  const isMe = r.playerId === localPlayerId;
+                  return (
+                    <div
+                      key={r.playerId}
+                      className={`flex items-center justify-between text-[10px] sm:text-[11px] leading-tight ${
+                        isMe ? 'text-amber-300 font-bold' : 'text-slate-200'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono-nums w-4 text-slate-400 shrink-0">P{r.rank}</span>
+                        <span
+                          className="w-2 h-2 rounded-xs shrink-0"
+                          style={{ backgroundColor: preset?.body || r.color }}
+                        />
+                        <span className="truncate">{r.name}</span>
+                      </span>
+                      <span className="font-mono-nums text-[9px] sm:text-[10px] text-slate-400 shrink-0 ml-1">
+                        {r.finished ? 'FIN' : `L${Math.min(r.lap, hud.raceTotalLaps)}`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Compact Kill Feed */}
             {killFeed.length > 0 && (
               <div className="flex flex-col gap-0.5 max-w-[42vw] sm:max-w-xs">
@@ -250,30 +298,68 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             )}
           </div>
 
-          {/* TOP-CENTER: Mode · Timer · Room Code */}
+          {/* TOP-CENTER: Mode · Timer/Lap · Room Code */}
           <div className="flex flex-col items-center gap-0.5 min-w-0">
             <div className="h-8 px-2.5 sm:px-3.5 rounded-lg bg-slate-950/65 backdrop-blur-sm border border-white/12 flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs shadow-sm max-w-full">
-              <span
-                className={`font-semibold whitespace-nowrap ${
-                  mode === 'explore' ? 'text-emerald-300' : mode === 'practice' ? 'text-amber-300' : 'text-sky-300'
-                }`}
-              >
-                {getShortModeLabel(mode, gameMode)}
-              </span>
-              <span className="text-white/30" aria-hidden="true">·</span>
-              {mode === 'explore' ? (
-                <span className="font-semibold text-white truncate max-w-[110px] sm:max-w-[180px]">{hud.districtName}</span>
-              ) : mode === 'practice' ? (
-                <span className="font-mono-nums font-bold text-white whitespace-nowrap">{hud.practiceScore} Hits</span>
-              ) : (
+              {isRace ? (
                 <>
-                  <span className="font-mono-nums font-bold text-white whitespace-nowrap">{formatClock(timeRemaining)}</span>
+                  <span className="font-display font-bold text-amber-300 whitespace-nowrap">
+                    P{hud.racePosition}/{Math.max(1, hud.raceTotalRacers)}
+                  </span>
+                  <span className="text-white/30" aria-hidden="true">·</span>
+                  <span className="font-mono-nums font-bold text-white whitespace-nowrap">
+                    Lap {Math.min(hud.raceLap, hud.raceTotalLaps)}/{hud.raceTotalLaps}
+                  </span>
+                  <span className="text-white/30" aria-hidden="true">·</span>
+                  <span className="font-mono-nums font-semibold text-sky-300 whitespace-nowrap">
+                    {formatRaceTime(hud.raceElapsedMs)}
+                  </span>
                   {roomCode && (
                     <>
-                      <span className="text-white/30 hidden xs:inline sm:inline" aria-hidden="true">·</span>
-                      <span className="font-mono-nums text-[10px] sm:text-[11px] text-slate-300 hidden xs:inline sm:inline whitespace-nowrap">
+                      <span className="text-white/30 hidden sm:inline" aria-hidden="true">·</span>
+                      <span className="font-mono-nums text-[10px] text-slate-300 hidden sm:inline whitespace-nowrap">
                         {roomCode}
                       </span>
+                    </>
+                  )}
+                </>
+              ) : hud.inKart && hud.raceCurrentLapMs > 0 ? (
+                <>
+                  <span className="font-semibold text-amber-300 whitespace-nowrap">Kart</span>
+                  <span className="text-white/30" aria-hidden="true">·</span>
+                  <span className="font-mono-nums font-bold text-white whitespace-nowrap">
+                    Lap {hud.raceLap}
+                  </span>
+                  <span className="text-white/30" aria-hidden="true">·</span>
+                  <span className="font-mono-nums font-semibold text-sky-300 whitespace-nowrap">
+                    {formatRaceTime(hud.raceCurrentLapMs)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span
+                    className={`font-semibold whitespace-nowrap ${
+                      mode === 'explore' ? 'text-emerald-300' : mode === 'practice' ? 'text-amber-300' : 'text-sky-300'
+                    }`}
+                  >
+                    {getShortModeLabel(mode, gameMode)}
+                  </span>
+                  <span className="text-white/30" aria-hidden="true">·</span>
+                  {mode === 'explore' ? (
+                    <span className="font-semibold text-white truncate max-w-[110px] sm:max-w-[180px]">{hud.districtName}</span>
+                  ) : mode === 'practice' ? (
+                    <span className="font-mono-nums font-bold text-white whitespace-nowrap">{hud.practiceScore} Hits</span>
+                  ) : (
+                    <>
+                      <span className="font-mono-nums font-bold text-white whitespace-nowrap">{formatClock(timeRemaining)}</span>
+                      {roomCode && (
+                        <>
+                          <span className="text-white/30 hidden xs:inline sm:inline" aria-hidden="true">·</span>
+                          <span className="font-mono-nums text-[10px] sm:text-[11px] text-slate-300 hidden xs:inline sm:inline whitespace-nowrap">
+                            {roomCode}
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                 </>
@@ -286,6 +372,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span className="text-white/50">·</span>
                 <span className="text-sky-300 tabular-nums">Sky {teamScores[1]}</span>
               </div>
+            ) : isRace ? (
+              <div className="text-[10px] font-mono-nums font-semibold text-white/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] flex items-center gap-2">
+                <span>Lap {formatRaceTime(hud.raceCurrentLapMs)}</span>
+                {hud.raceBestLapMs !== null && (
+                  <span className="text-emerald-300">Best {formatRaceTime(hud.raceBestLapMs)}</span>
+                )}
+              </div>
             ) : (
               mode !== 'explore' && (
                 <div className="hidden sm:block text-[10px] font-medium text-white/80 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] truncate max-w-[200px]">
@@ -295,7 +388,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             )}
           </div>
 
-          {/* TOP-RIGHT: Coins · K/D · Current Weapon & Ammo */}
+          {/* TOP-RIGHT: Coins · K/D or Best Lap · Current Weapon & Ammo */}
           <div className="flex flex-col items-end gap-1 shrink-0">
             <div className="relative overflow-hidden h-8 px-2 sm:px-3 rounded-lg bg-slate-950/65 backdrop-blur-sm border border-white/12 flex items-center gap-2 sm:gap-2.5 text-[11px] sm:text-xs shadow-sm">
               {/* Coins */}
@@ -304,8 +397,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span>{hud.coins}</span>
               </span>
 
-              {/* Kill / Death in MP or Hoops in Explore */}
-              {mode === 'multiplayer' && (
+              {/* Kill / Death in Combat MP or Hoops in Explore or Best Lap in Kart */}
+              {mode === 'multiplayer' && !isRace && (
                 <>
                   <span className="text-white/25" aria-hidden="true">|</span>
                   <span className="font-mono-nums font-semibold text-white whitespace-nowrap flex items-center gap-1">
@@ -317,7 +410,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </>
               )}
 
-              {mode === 'explore' && hud.hoopScore > 0 && (
+              {isRace && (
+                <>
+                  <span className="text-white/25" aria-hidden="true">|</span>
+                  <span className="font-mono-nums font-semibold text-emerald-300 whitespace-nowrap flex items-center gap-1">
+                    <Flag className="w-3 h-3 shrink-0" />
+                    <span>{formatClock(timeRemaining)}</span>
+                  </span>
+                </>
+              )}
+
+              {mode === 'explore' && hud.inKart && hud.raceBestLapMs !== null && (
+                <>
+                  <span className="text-white/25" aria-hidden="true">|</span>
+                  <span className="font-mono-nums font-semibold text-emerald-300 whitespace-nowrap">
+                    Best {formatRaceTime(hud.raceBestLapMs)}
+                  </span>
+                </>
+              )}
+
+              {mode === 'explore' && !hud.inKart && hud.hoopScore > 0 && (
                 <>
                   <span className="text-white/25" aria-hidden="true">|</span>
                   <span className="font-mono-nums font-semibold text-orange-300 whitespace-nowrap">
@@ -326,8 +438,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </>
               )}
 
-              {/* Current Weapon & Ammo */}
-              {mode !== 'explore' && (
+              {/* Current Weapon & Ammo (hidden while driving a kart or in Kart Grand Prix) */}
+              {mode !== 'explore' && !hud.inKart && !isRace && (
                 <>
                   <span className="text-white/25" aria-hidden="true">|</span>
                   <span className="flex items-center gap-1.5 whitespace-nowrap">
@@ -346,7 +458,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               )}
 
               {/* Thin inline reload indicator at bottom edge of top-right strip */}
-              {mode !== 'explore' && hud.reloading && (
+              {mode !== 'explore' && !hud.inKart && !isRace && hud.reloading && (
                 <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/10">
                   <div className="h-full bg-amber-400" style={{ width: `${hud.reloadProgress * 100}%` }} />
                 </div>
@@ -356,8 +468,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Center Crosshair */}
-      {phase === 'playing' && hud.alive && !hud.isRiding && (
+      {/* Center Crosshair (hidden while riding or driving a kart) */}
+      {phase === 'playing' && hud.alive && !hud.isRiding && !hud.inKart && !isRace && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="relative w-7 h-7 flex items-center justify-center">
             <div className="w-1 h-1 rounded-full bg-white shadow-[0_0_4px_rgba(0,0,0,0.9)]" />
@@ -443,6 +555,59 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
+      {/* Wrong-Way Warning Banner */}
+      {hudVisible && phase === 'playing' && hud.inKart && hud.kartWrongWay && (
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-xl bg-rose-600/95 border border-white/50 text-white font-display font-bold text-sm tracking-wide shadow-xl animate-pulse">
+          WRONG WAY · TURN AROUND
+        </div>
+      )}
+
+      {/* Compact Go-Kart Speedometer & Nitro Gauge */}
+      {hudVisible && phase === 'playing' && hud.alive && hud.inKart && (
+        <div
+          style={surfaceStyle}
+          className={`absolute ${
+            isTouchLayout
+              ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2'
+              : 'bottom-4 right-4'
+          } px-3 py-2 rounded-xl bg-slate-950/75 backdrop-blur-sm border border-white/15 shadow-lg flex items-center gap-3 pointer-events-auto`}
+        >
+          <div className="flex items-baseline gap-1">
+            <span className="font-mono-nums text-2xl sm:text-3xl font-bold text-white leading-none">
+              {Math.round(hud.kartSpeedKmh)}
+            </span>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase">km/h</span>
+          </div>
+
+          <div className="w-20 sm:w-24">
+            <div className="flex items-center justify-between text-[9px] font-bold mb-1">
+              <span className={hud.kartBoosting ? 'text-sky-300' : hud.kartDrifting ? 'text-amber-300' : 'text-slate-300'}>
+                {hud.kartBoosting ? 'NITRO!' : hud.kartDrifting ? 'DRIFT' : 'NITRO'}
+              </span>
+              <span className="font-mono-nums text-white">{Math.round(boostPct)}%</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-75 ${
+                  hud.kartBoosting ? 'bg-sky-400' : hud.kartDrifting ? 'bg-amber-400' : 'bg-emerald-400'
+                }`}
+                style={{ width: `${boostPct}%` }}
+              />
+            </div>
+          </div>
+
+          {!isTouchLayout && !isRace && onExitKart && (
+            <button
+              type="button"
+              onClick={onExitKart}
+              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-amber-300 border border-white/10"
+            >
+              Exit [E]
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Desktop Click-to-Aim Prompt */}
       {hudVisible && !isTouchLayout && phase === 'playing' && hud.alive && !hud.pointerLocked && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 pointer-events-auto">
@@ -451,16 +616,35 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             onClick={onRequestAim}
             className="px-3 py-1 rounded-lg bg-slate-950/75 backdrop-blur-sm border border-amber-400/45 text-amber-200 font-semibold text-[11px] shadow hover:bg-slate-900"
           >
-            Click arena to aim · E Interact · Tab Scores
+            {hud.inKart
+              ? 'WASD Drive · Space Drift · Shift Nitro · Click to look'
+              : 'Click arena to aim · E Interact · Tab Scores'}
           </button>
         </div>
       )}
 
-      {/* Match Countdown Overlay */}
+      {/* Match Countdown Overlay (3-2-1 Lights in Race Mode) */}
       {phase === 'countdown' && (
         <div className="absolute inset-0 flex items-center justify-center bg-slate-950/35">
           <div className="text-center">
-            <p className="text-xs font-bold uppercase tracking-widest text-amber-300 mb-1">Get Ready</p>
+            {isRace && (
+              <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-xl bg-slate-950/90 border border-white/15 mb-3 shadow-xl">
+                {[3, 2, 1].map((step) => {
+                  const lit = Math.ceil(countdownRemaining) <= step;
+                  return (
+                    <span
+                      key={step}
+                      className={`w-5 h-5 rounded-full border border-white/30 ${
+                        lit ? 'bg-rose-500 shadow-[0_0_14px_rgba(244,63,94,0.9)]' : 'bg-slate-800'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
+            <p className="text-xs font-bold uppercase tracking-widest text-amber-300 mb-1">
+              {isRace ? 'Kart Grand Prix · Engines Ready' : 'Get Ready'}
+            </p>
             <div className="font-display text-7xl sm:text-8xl font-bold text-white drop-shadow-lg tabular-nums">
               {Math.max(1, Math.ceil(countdownRemaining))}
             </div>
@@ -478,8 +662,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Desktop Bottom-Right Compact Weapon Quick-Switch Bar */}
-      {hudVisible && !isTouchLayout && mode !== 'explore' && gameMode !== 'slipper' && (
+      {/* Desktop Bottom-Right Compact Weapon Quick-Switch Bar (hidden in Explore, Slipper, Race, or Kart) */}
+      {hudVisible && !isTouchLayout && mode !== 'explore' && gameMode !== 'slipper' && !isRace && !hud.inKart && (
         <div
           style={surfaceStyle}
           className="absolute bottom-4 right-4 flex items-center gap-1 pointer-events-auto"
@@ -513,7 +697,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65 pointer-events-auto p-4">
           <div className="w-full max-w-md rounded-xl bg-slate-900/95 border border-white/15 p-4 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-display text-lg font-bold text-white">Scoreboard</h2>
+              <h2 className="font-display text-lg font-bold text-white">
+                {isRace ? 'Live Race Standings' : 'Scoreboard'}
+              </h2>
               <button
                 type="button"
                 onClick={onToggleScoreboard}
@@ -523,22 +709,44 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
             <div className="divide-y divide-white/10 max-h-60 overflow-y-auto touch-pan-y">
-              {sortedPlayers.map((p, idx) => (
-                <div key={p.id} className="py-2 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono-nums text-slate-400 w-5">#{idx + 1}</span>
-                    <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: p.color }} />
-                    <span className={`font-semibold truncate ${p.id === localPlayerId ? 'text-amber-300' : 'text-white'}`}>
-                      {p.name}
-                    </span>
-                    {!p.connected && <span className="text-[10px] text-rose-400">(offline)</span>}
-                  </div>
-                  <div className="font-mono-nums text-xs flex items-center gap-3 text-slate-200 shrink-0">
-                    <span>{p.kills} KO</span>
-                    <span className="text-slate-400">{p.deaths} D</span>
-                  </div>
-                </div>
-              ))}
+              {isRace
+                ? raceStandings.map((s) => {
+                    const preset = KART_COLOR_PRESETS.find((c) => c.id === s.kartColorId);
+                    return (
+                      <div key={s.playerId} className="py-2 flex items-center justify-between text-xs gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono-nums text-amber-300 font-bold w-6">P{s.rank}</span>
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm shrink-0"
+                            style={{ backgroundColor: preset?.body || s.color }}
+                          />
+                          <span className={`font-semibold truncate ${s.playerId === localPlayerId ? 'text-amber-300' : 'text-white'}`}>
+                            {s.name}
+                          </span>
+                        </div>
+                        <div className="font-mono-nums text-xs flex items-center gap-3 text-slate-200 shrink-0">
+                          <span>L{Math.min(s.lap, hud.raceTotalLaps)}/{hud.raceTotalLaps}</span>
+                          <span className="text-sky-300">{formatRaceTime(s.bestLapMs)}</span>
+                        </div>
+                      </div>
+                    );
+                  })
+                : sortedPlayers.map((p, idx) => (
+                    <div key={p.id} className="py-2 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono-nums text-slate-400 w-5">#{idx + 1}</span>
+                        <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: p.color }} />
+                        <span className={`font-semibold truncate ${p.id === localPlayerId ? 'text-amber-300' : 'text-white'}`}>
+                          {p.name}
+                        </span>
+                        {!p.connected && <span className="text-[10px] text-rose-400">(offline)</span>}
+                      </div>
+                      <div className="font-mono-nums text-xs flex items-center gap-3 text-slate-200 shrink-0">
+                        <span>{p.kills} KO</span>
+                        <span className="text-slate-400">{p.deaths} D</span>
+                      </div>
+                    </div>
+                  ))}
             </div>
           </div>
         </div>

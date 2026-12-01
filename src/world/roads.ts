@@ -5,8 +5,12 @@ import {
   createRoadTexture,
   createSidewalkTexture,
 } from './textures';
+import { BatchCollector, RenderCache } from './renderCache';
 
-export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
+export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number, cache?: RenderCache) {
+  const structTarget: THREE.Object3D = cache ? cache.zones.cityStructures : scene;
+  const detailTarget: THREE.Group = cache ? cache.zones.cityDetails : (scene as unknown as THREE.Group);
+
   const roadNS = createRoadTexture(maxAniso, 1, 9);
   const roadEW = createRoadTexture(maxAniso, 1, 9);
   const roadRing = createRoadTexture(maxAniso, 1, 6);
@@ -15,69 +19,83 @@ export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
   const sidewalkTex = createSidewalkTexture(maxAniso, 2, 10);
   const crosswalkTex = createCrosswalkTexture(maxAniso);
 
-  const makeRoadMat = (tex: THREE.CanvasTexture, bump: THREE.CanvasTexture) =>
-    new THREE.MeshStandardMaterial({
+  const makeRoadMat = (tex: THREE.CanvasTexture, bump: THREE.CanvasTexture) => {
+    const mat = new THREE.MeshStandardMaterial({
       map: tex,
       bumpMap: bump,
-      bumpScale: 0.03,
-      roughness: 0.78,
-      metalness: 0.05,
+      bumpScale: 0.04,
+      roughness: 0.82,
+      metalness: 0.04,
     });
+    cache?.registerBumpMat(mat, 0.04);
+    return mat;
+  };
 
-  const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.8 });
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.7 });
+  const roadMatNS = makeRoadMat(roadNS, bumpNS);
+  const roadMatEW = makeRoadMat(roadEW, bumpNS);
+  const roadMatRing = makeRoadMat(roadRing, bumpRing);
+
+  const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.85 });
+  const curbMat = cache ? cache.stdMat(0x94a3b8, { roughness: 0.78 }) : new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.78 });
   const crosswalkMat = new THREE.MeshStandardMaterial({
     map: crosswalkTex,
-    roughness: 0.75,
+    roughness: 0.8,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
 
   // 4 Cardinal Avenues (width 6m)
-  const northAve = new THREE.Mesh(new THREE.PlaneGeometry(6, 36), makeRoadMat(roadNS, bumpNS));
+  const p6_36 = cache ? cache.planeGeo(6, 36) : new THREE.PlaneGeometry(6, 36);
+  const p6_42 = cache ? cache.planeGeo(6, 42) : new THREE.PlaneGeometry(6, 42);
+  const northAve = new THREE.Mesh(p6_36, roadMatNS);
   northAve.rotation.x = -Math.PI / 2;
   northAve.position.set(0, 0.04, -38);
   northAve.receiveShadow = true;
-  scene.add(northAve);
+  structTarget.add(northAve);
 
-  const southAve = new THREE.Mesh(new THREE.PlaneGeometry(6, 36), makeRoadMat(roadNS, bumpNS));
+  const southAve = new THREE.Mesh(p6_36, roadMatNS);
   southAve.rotation.x = -Math.PI / 2;
   southAve.position.set(0, 0.04, 38);
   southAve.receiveShadow = true;
-  scene.add(southAve);
+  structTarget.add(southAve);
 
-  const westAve = new THREE.Mesh(new THREE.PlaneGeometry(6, 36), makeRoadMat(roadEW, bumpNS));
+  const westAve = new THREE.Mesh(p6_42, roadMatEW);
   westAve.rotation.x = -Math.PI / 2;
   westAve.rotation.z = Math.PI / 2;
-  westAve.position.set(-38, 0.04, 0);
+  westAve.position.set(-41, 0.04, 0);
   westAve.receiveShadow = true;
-  scene.add(westAve);
+  structTarget.add(westAve);
 
-  const eastAve = new THREE.Mesh(new THREE.PlaneGeometry(6, 36), makeRoadMat(roadEW, bumpNS));
+  const eastAve = new THREE.Mesh(p6_36, roadMatEW);
   eastAve.rotation.x = -Math.PI / 2;
   eastAve.rotation.z = Math.PI / 2;
   eastAve.position.set(38, 0.04, 0);
   eastAve.receiveShadow = true;
-  scene.add(eastAve);
+  structTarget.add(eastAve);
 
   // Ring Road around Central Town Square
+  const p6_40 = cache ? cache.planeGeo(6, 40) : new THREE.PlaneGeometry(6, 40);
+  const p6_28 = cache ? cache.planeGeo(6, 28) : new THREE.PlaneGeometry(6, 28);
   const ringSegments = [
-    { x: 0, z: -17, w: 6, d: 40, rotZ: Math.PI / 2 },
-    { x: 0, z: 17, w: 6, d: 40, rotZ: Math.PI / 2 },
-    { x: -17, z: 0, w: 6, d: 28, rotZ: 0 },
-    { x: 17, z: 0, w: 6, d: 28, rotZ: 0 },
+    { x: 0, z: -17, geo: p6_40, rotZ: Math.PI / 2 },
+    { x: 0, z: 17, geo: p6_40, rotZ: Math.PI / 2 },
+    { x: -17, z: 0, geo: p6_28, rotZ: 0 },
+    { x: 17, z: 0, geo: p6_28, rotZ: 0 },
   ];
   for (const r of ringSegments) {
-    const seg = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.d), makeRoadMat(roadRing, bumpRing));
+    const seg = new THREE.Mesh(r.geo, roadMatRing);
     seg.rotation.x = -Math.PI / 2;
     seg.rotation.z = r.rotZ;
     seg.position.set(r.x, 0.045, r.z);
     seg.receiveShadow = true;
-    scene.add(seg);
+    structTarget.add(seg);
   }
 
-  // Sidewalks bordering main avenues + raised concrete curbs
+  // Sidewalks bordering main avenues + raised concrete curbs (batched into InstancedMesh!)
+  const structBatch = cache ? cache.createBatch() : new BatchCollector();
+  const unitSwGeo = cache ? cache.boxGeo(1, 0.07, 1) : new THREE.BoxGeometry(1, 0.07, 1);
+  const unitCurbGeo = cache ? cache.boxGeo(1, 0.1, 1) : new THREE.BoxGeometry(1, 0.1, 1);
   const sidewalks = [
     { x: -4.2, z: -38, w: 2.2, d: 34, curbX: -3.15, curbZ: -38, cw: 0.16, cd: 34 },
     { x: 4.2, z: -38, w: 2.2, d: 34, curbX: 3.15, curbZ: -38, cw: 0.16, cd: 34 },
@@ -89,18 +107,17 @@ export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
     { x: 38, z: 4.2, w: 34, d: 2.2, curbX: 38, curbZ: 3.15, cw: 34, cd: 0.16 },
   ];
   for (const sw of sidewalks) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(sw.w, 0.07, sw.d), sidewalkMat);
-    mesh.position.set(sw.x, 0.035, sw.z);
-    mesh.receiveShadow = true;
-    scene.add(mesh);
-
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(sw.cw, 0.1, sw.cd), curbMat);
-    curb.position.set(sw.curbX, 0.05, sw.curbZ);
-    curb.receiveShadow = true;
-    scene.add(curb);
+    structBatch.add(unitSwGeo, sidewalkMat, sw.x, 0.035, sw.z, 0, 0, 0, sw.w, 1, sw.d, { receiveShadow: true });
+    structBatch.add(unitCurbGeo, curbMat, sw.curbX, 0.05, sw.curbZ, 0, 0, 0, sw.cw, 1, sw.cd, { receiveShadow: true });
   }
+  structBatch.flushTo(structTarget as THREE.Group);
+
+  // Batch road & plaza details into cityDetails
+  const detailBatch = cache ? cache.createBatch() : new BatchCollector();
 
   // Pedestrian Zebra Crosswalks & White Stop Lines at all 4 Town Square entrances
+  const cwGeo = cache ? cache.planeGeo(4.4, 5.4) : new THREE.PlaneGeometry(4.4, 5.4);
+  const stopGeo = cache ? cache.planeGeo(1, 1) : new THREE.PlaneGeometry(1, 1);
   const crosswalks = [
     { x: 0, z: -17, rotZ: 0, sx: 0, sz: -20.4, sw: 5.4, sd: 0.42 },
     { x: 0, z: 17, rotZ: 0, sx: 0, sz: 20.4, sw: 5.4, sd: 0.42 },
@@ -115,16 +132,8 @@ export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
     polygonOffsetUnits: -1,
   });
   for (const cw of crosswalks) {
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 5.4), crosswalkMat);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.rotation.z = cw.rotZ;
-    mesh.position.set(cw.x, 0.055, cw.z);
-    scene.add(mesh);
-
-    const stopBar = new THREE.Mesh(new THREE.PlaneGeometry(cw.sw, cw.sd), paintMat);
-    stopBar.rotation.x = -Math.PI / 2;
-    stopBar.position.set(cw.sx, 0.056, cw.sz);
-    scene.add(stopBar);
+    detailBatch.add(cwGeo, crosswalkMat, cw.x, 0.055, cw.z, -Math.PI / 2, 0, cw.rotZ);
+    detailBatch.add(stopGeo, paintMat, cw.sx, 0.056, cw.sz, -Math.PI / 2, 0, 0, cw.sw, cw.sd, 1);
   }
 
   // City Park curved/branching gravel walking paths with stone edging
@@ -133,35 +142,28 @@ export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
     { x: 6, z: -35, w: 12, d: 2.4 },
     { x: -12, z: -43, w: 2.4, d: 12 },
   ];
-  const gravelMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.9 });
-  const borderMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
+  const gravelMat = cache ? cache.stdMat(0xfde68a, { roughness: 0.9 }) : new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.9 });
+  const borderMat = cache ? cache.stdMat(0x94a3b8, { roughness: 0.85 }) : new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
+  const unitBorderGeo = cache ? cache.boxGeo(1, 0.035, 1) : new THREE.BoxGeometry(1, 0.035, 1);
+  const unitGravelGeo = cache ? cache.boxGeo(1, 0.05, 1) : new THREE.BoxGeometry(1, 0.05, 1);
   for (const pp of parkPaths) {
-    const border = new THREE.Mesh(new THREE.BoxGeometry(pp.w + 0.24, 0.035, pp.d + 0.24), borderMat);
-    border.position.set(pp.x, 0.018, pp.z);
-    border.receiveShadow = true;
-    scene.add(border);
-
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(pp.w, 0.05, pp.d), gravelMat);
-    mesh.position.set(pp.x, 0.025, pp.z);
-    mesh.receiveShadow = true;
-    scene.add(mesh);
+    detailBatch.add(unitBorderGeo, borderMat, pp.x, 0.018, pp.z, 0, 0, 0, pp.w + 0.24, 1, pp.d + 0.24, { receiveShadow: true });
+    detailBatch.add(unitGravelGeo, gravelMat, pp.x, 0.025, pp.z, 0, 0, 0, pp.w, 1, pp.d, { receiveShadow: true });
   }
 
   // Drainage Grates & Round Cast-Iron Manhole Covers along roads
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.72 });
-  const grateCoords = [
+  const ironMat = cache ? cache.stdMat(0x1e293b, { roughness: 0.35, metalness: 0.72 }) : new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.72 });
+  const grateGeo = cache ? cache.boxGeo(0.9, 0.03, 0.6) : new THREE.BoxGeometry(0.9, 0.03, 0.6);
+  for (const [gx, gz] of [
     [-2.4, -24],
     [2.4, 24],
     [-26, 2.4],
     [26, -2.4],
-  ];
-  for (const [gx, gz] of grateCoords) {
-    const g = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.03, 0.6), ironMat);
-    g.position.set(gx, 0.05, gz);
-    scene.add(g);
+  ]) {
+    detailBatch.add(grateGeo, ironMat, gx, 0.05, gz);
   }
 
-  const manholeGeo = new THREE.CylinderGeometry(0.46, 0.48, 0.025, 14);
+  const manholeGeo = cache ? cache.cylGeo(0.46, 0.48, 0.025, 14) : new THREE.CylinderGeometry(0.46, 0.48, 0.025, 14);
   for (const [mx, mz] of [
     [1.1, -30],
     [-1.1, 30],
@@ -170,16 +172,16 @@ export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
     [0, -17],
     [0, 17],
   ]) {
-    const mh = new THREE.Mesh(manholeGeo, ironMat);
-    mh.position.set(mx, 0.052, mz);
-    scene.add(mh);
+    detailBatch.add(manholeGeo, ironMat, mx, 0.052, mz);
   }
 
   // Stone-bordered Flower Planter Rings around the 4 Plaza corner streetlamps (±12.5, ±12.5)
-  const planterStoneMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 });
-  const planterSoilMat = new THREE.MeshStandardMaterial({ color: 0x573b26, roughness: 0.95 });
-  const flowerMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.6 });
-  const flowerAltMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 });
+  const planterStoneMat = cache ? cache.stdMat(0x94a3b8, { roughness: 0.8 }) : new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 });
+  const planterSoilMat = cache ? cache.stdMat(0x573b26, { roughness: 0.95 }) : new THREE.MeshStandardMaterial({ color: 0x573b26, roughness: 0.95 });
+  const flowerMat = cache ? cache.stdMat(0xffffff, { roughness: 0.6 }) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+  const ringGeo = cache ? cache.cylGeo(0.88, 0.94, 0.22, 10) : new THREE.CylinderGeometry(0.88, 0.94, 0.22, 10);
+  const soilGeo = cache ? cache.cylGeo(0.76, 0.76, 0.24, 10) : new THREE.CylinderGeometry(0.76, 0.76, 0.24, 10);
+  const flowerGeo = cache ? cache.dodecGeo(0.14, 0) : new THREE.DodecahedronGeometry(0.14, 0);
 
   for (const [px, pz] of [
     [-12.5, -12.5],
@@ -187,21 +189,27 @@ export function buildRoadNetwork(scene: THREE.Scene, maxAniso: number) {
     [-12.5, 12.5],
     [12.5, 12.5],
   ]) {
-    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.94, 0.22, 10), planterStoneMat);
-    ring.position.set(px, 0.23, pz);
-    ring.receiveShadow = true;
-    const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.76, 0.24, 10), planterSoilMat);
-    soil.position.set(px, 0.235, pz);
-    scene.add(ring, soil);
+    detailBatch.add(ringGeo, planterStoneMat, px, 0.23, pz, 0, 0, 0, 1, 1, 1, { receiveShadow: true });
+    detailBatch.add(soilGeo, planterSoilMat, px, 0.235, pz);
 
     for (let k = 0; k < 5; k++) {
       const a = (k / 5) * Math.PI * 2;
-      const fl = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.14, 0),
-        k % 2 === 0 ? flowerMat : flowerAltMat
+      detailBatch.add(
+        flowerGeo,
+        flowerMat,
+        px + Math.cos(a) * 0.52,
+        0.42,
+        pz + Math.sin(a) * 0.52,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        { color: k % 2 === 0 ? 0xf43f5e : 0xfacc15 }
       );
-      fl.position.set(px + Math.cos(a) * 0.52, 0.42, pz + Math.sin(a) * 0.52);
-      scene.add(fl);
     }
   }
+
+  detailBatch.flushTo(detailTarget);
 }

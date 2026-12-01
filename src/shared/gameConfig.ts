@@ -2,15 +2,18 @@ export * from './chaosCityData.ts';
 export * from './parkData.ts';
 export * from './cityFeaturesData.ts';
 export * from './ridesData.ts';
+export * from './rapidsData.ts';
+export * from './kartTrackData.ts';
 import type { ParkStateSnapshot } from './parkData.ts';
 import type { CityFeaturesStateSnapshot } from './cityFeaturesData.ts';
 import type { RidesStateSnapshot } from './ridesData.ts';
+import type { RaceStateSnapshot } from './kartTrackData.ts';
 
-export type GameMode = 'ffa' | 'team' | 'knockout' | 'slipper';
+export type GameMode = 'ffa' | 'team' | 'knockout' | 'slipper' | 'race';
 
 export type WeaponId = 'banana' | 'water' | 'rocket' | 'plunger' | 'slipper';
 
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -168,6 +171,14 @@ export const GAME_MODES: Record<GameMode, GameModeInfo> = {
     scoreLimit: 15,
     knockbackMult: 1.6,
   },
+  race: {
+    id: 'race',
+    name: 'Kart Grand Prix',
+    shortDesc: '8-player 2.25km Mega Circuit race! Drift, boost & claim 1st.',
+    matchDurationSec: 720,
+    scoreLimit: 3,
+    knockbackMult: 1.0,
+  },
 };
 
 export const MAX_PLAYERS_PER_ROOM = 8;
@@ -217,12 +228,14 @@ export interface PlayerSnapshot {
   soakedUntil: number;
   respawnAt: number;
   coins?: number;
+  kartColorId?: string;
 }
 
 export interface RoomSettings {
   mode: GameMode;
   allWeaponsUnlocked: boolean;
   matchDurationSec: number;
+  lapCount?: number;
 }
 
 export type MatchPhase = 'lobby' | 'countdown' | 'playing' | 'results';
@@ -242,7 +255,53 @@ export interface RoomStatePayload {
   park?: ParkStateSnapshot;
   city?: CityFeaturesStateSnapshot;
   rides?: RidesStateSnapshot;
+  race?: RaceStateSnapshot;
   serverTime: number;
+}
+
+/**
+ * Compact quantized per-player delta update sent at 20Hz only for dirty fields.
+ */
+export interface PlayerDelta {
+  id: string;
+  alive?: boolean;
+  health?: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  yaw?: number;
+  pitch?: number;
+  vx?: number;
+  vy?: number;
+  vz?: number;
+  weapon?: WeaponId;
+  unlockedWeapons?: WeaponId[];
+  ammo?: Record<WeaponId, number>;
+  kills?: number;
+  deaths?: number;
+  stuckPlungers?: number;
+  soakedUntil?: number;
+  respawnAt?: number;
+  coins?: number;
+  kartColorId?: string;
+  ready?: boolean;
+  connected?: boolean;
+  team?: 0 | 1;
+}
+
+export interface RoomDeltaPayload {
+  serverTime: number;
+  phase?: MatchPhase;
+  hostId?: string;
+  countdownRemaining?: number;
+  timeRemaining?: number;
+  teamScores?: [number, number];
+  players?: PlayerDelta[];
+  doors?: Record<string, boolean>;
+  park?: ParkStateSnapshot;
+  city?: CityFeaturesStateSnapshot;
+  rides?: RidesStateSnapshot;
+  race?: RaceStateSnapshot;
 }
 
 export interface KillFeedItem {

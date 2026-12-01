@@ -183,11 +183,18 @@ export function createNameplateSprite(name: string, colorHex: string, healthPct 
   sprite.userData.tex = tex;
   sprite.userData.lastHealth = healthPct;
   sprite.userData.lastName = name;
+  sprite.userData.lastColor = colorHex;
   return sprite;
 }
 
 export function updateNameplateSprite(sprite: THREE.Sprite, name: string, colorHex: string, healthPct: number) {
-  if (sprite.userData.lastHealth === healthPct && sprite.userData.lastName === name) return;
+  if (
+    sprite.userData.lastHealth === healthPct &&
+    sprite.userData.lastName === name &&
+    sprite.userData.lastColor === colorHex
+  ) {
+    return;
+  }
   const canvas = sprite.userData.canvas as HTMLCanvasElement;
   const tex = sprite.userData.tex as THREE.CanvasTexture;
   const ctx = canvas.getContext('2d')!;
@@ -215,4 +222,5 @@ export function updateNameplateSprite(sprite: THREE.Sprite, name: string, colorH
   tex.needsUpdate = true;
   sprite.userData.lastHealth = healthPct;
   sprite.userData.lastName = name;
+  sprite.userData.lastColor = colorHex;
 }

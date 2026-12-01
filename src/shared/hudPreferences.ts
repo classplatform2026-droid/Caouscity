@@ -13,6 +13,8 @@ export interface HudPreferences {
   hudOpacity: number;
   joystickOffset: HudOffset;
   actionsOffset: HudOffset;
+  adaptiveQuality: boolean;
+  showPerfOverlay: boolean;
 }
 
 const HUD_PREFS_STORAGE_KEY = 'chaos_arena_hud_prefs_v1';
@@ -25,6 +27,8 @@ export const DEFAULT_HUD_PREFERENCES: HudPreferences = {
   hudOpacity: 0.88,
   joystickOffset: { x: 0, y: 0 },
   actionsOffset: { x: 0, y: 0 },
+  adaptiveQuality: true,
+  showPerfOverlay: false,
 };
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
@@ -54,6 +58,8 @@ export function loadHudPreferences(): HudPreferences {
         x: clampNum(p.actionsOffset?.x, -160, 160, 0),
         y: clampNum(p.actionsOffset?.y, -160, 80, 0),
       },
+      adaptiveQuality: typeof p.adaptiveQuality === 'boolean' ? p.adaptiveQuality : true,
+      showPerfOverlay: typeof p.showPerfOverlay === 'boolean' ? p.showPerfOverlay : false,
     };
   } catch {
     return { ...DEFAULT_HUD_PREFERENCES };

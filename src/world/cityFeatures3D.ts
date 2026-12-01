@@ -8,9 +8,10 @@ import {
   SKATE_RAILS,
 } from '../shared/cityFeaturesData';
 import { createSignTexture } from './textures';
+import type { RenderCache } from './renderCache';
 
 export interface CityFeatures3DHandle {
-  update: (state: CityFeaturesStateSnapshot, elapsedSec: number, dt: number) => void;
+  update: (state: CityFeaturesStateSnapshot, elapsedSec: number, dt: number, camX?: number, camZ?: number) => void;
 }
 
 function createShopItemMesh(catalogId: string): THREE.Group {
@@ -158,7 +159,14 @@ function createSkateboardMesh(deckHex: string, stripeHex: string): { group: THRE
   return { group: g, wheels };
 }
 
-export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityFeatures3DHandle {
+export function buildCityFeatures3D(
+  scene: THREE.Scene,
+  maxAniso: number,
+  cache?: RenderCache
+): CityFeatures3DHandle {
+  const interiorTarget = cache?.zones.cityInteriors ?? scene;
+  const structTarget = cache?.zones.cityStructures ?? scene;
+  const detailTarget = cache?.zones.cityDetails ?? scene;
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.72 });
   const shelfBoardMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.65 });
   const metalMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.7 });
@@ -197,7 +205,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
     );
     tagStrip.position.y = 1.02;
     sg.add(tagStrip);
-    scene.add(sg);
+    interiorTarget.add(sg);
   };
 
   buildShelfUnit(25.4, -13.0, 0.95, 4.1);
@@ -222,7 +230,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
   regKeys.position.set(-0.08, 0.35, 0.06);
   regKeys.rotation.x = 0.3;
   regGroup.add(regDrawer, regBody, regDisplayPole, regDisplay, regKeys);
-  scene.add(regGroup);
+  interiorTarget.add(regGroup);
 
   // Shop "MINI MART" Banner inside shop wall
   const shopMenuTex = createSignTexture('CHAOS MINI SHOP', 'SNACKS · DRINKS · TOYS', '#FEF08A', '#1E293B', '#EA580C', maxAniso);
@@ -231,7 +239,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
     new THREE.MeshStandardMaterial({ map: shopMenuTex, roughness: 0.4 })
   );
   shopMenu.position.set(24.9, 2.75, -13);
-  scene.add(shopMenu);
+  interiorTarget.add(shopMenu);
 
   // Dynamic Shop World Items (meshes map keyed by uid)
   const itemMeshMap = new Map<string, THREE.Group>();
@@ -291,7 +299,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
   );
   arcCarpet.position.set(ARCADE_ROOM_POS.centerX, 0.045, ARCADE_ROOM_POS.centerZ);
   arcCarpet.receiveShadow = true;
-  scene.add(arcCarpet);
+  interiorTarget.add(arcCarpet);
 
   // Lightweight neon ceiling tubes + single non-shadow point light for vibrant arcade mood
   const neonStripC = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.1, 0.14), arcNeonCyan);
@@ -300,7 +308,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
   neonStripP.position.set(ARCADE_ROOM_POS.centerX, 3.85, ARCADE_ROOM_POS.centerZ + 1.4);
   const arcPointLight = new THREE.PointLight(0x38bdf8, 1.25, 13, 1.5);
   arcPointLight.position.set(ARCADE_ROOM_POS.centerX, 3.3, ARCADE_ROOM_POS.centerZ);
-  scene.add(neonStripC, neonStripP, arcPointLight);
+  interiorTarget.add(neonStripC, neonStripP, arcPointLight);
 
   // Wall Marquee Signage inside Arcade
   const wallBoardTex = createSignTexture('ARCADE CENTER', 'AIR HOCKEY · HOOPS · MOLE', '#0F172A', '#38BDF8', '#EC4899', maxAniso);
@@ -315,7 +323,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
     new THREE.MeshStandardMaterial({ map: hockeyWallTex, roughness: 0.3 })
   );
   hockeyWallSign.position.set(49.55, 2.75, 13.4);
-  scene.add(wallBoard, hockeyWallSign);
+  interiorTarget.add(wallBoard, hockeyWallSign);
 
   // Animated 3D Machine Handles
   let ahPuckMesh: THREE.Mesh | null = null;
@@ -420,7 +428,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
         new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.35, roughness: 0.25 })
       );
       ahPad1Mesh.position.set(ahOrigin.x, ahOrigin.y, ahOrigin.z - 0.65);
-      scene.add(ahPuckMesh, ahPad0Mesh, ahPad1Mesh);
+      interiorTarget.add(ahPuckMesh, ahPad0Mesh, ahPad1Mesh);
     } else if (m.id === 'hoops') {
       // Basketball Arcade Cage Cabinet (rotY = +PI/2 -> local +X faces East into center aisle)
       const lowerBox = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.88, 1.15), arcCabMat);
@@ -545,7 +553,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
       hammerHead.position.set(0.36, 1.04, 0.38);
       cab.add(hammerHandle, hammerHead);
     }
-    scene.add(cab);
+    interiorTarget.add(cab);
   }
 
   // ==========================================================
@@ -557,14 +565,14 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
   );
   skateConcrete.position.set(SKATE_PLAZA_POS.centerX, 0.03, SKATE_PLAZA_POS.centerZ);
   skateConcrete.receiveShadow = true;
-  scene.add(skateConcrete);
+  structTarget.add(skateConcrete);
 
   // Painted yellow coping stripes on skate pad
   const stripeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 });
   for (const sz of [-23.4, -36.6]) {
     const line = new THREE.Mesh(new THREE.BoxGeometry(17.2, 0.07, 0.22), stripeMat);
     line.position.set(SKATE_PLAZA_POS.centerX, 0.035, sz);
-    scene.add(line);
+    detailTarget.add(line);
   }
 
   // Steel Grind Rails
@@ -578,12 +586,12 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
     bar.rotation.z = Math.PI / 2;
     bar.position.set(midX, r.y, midZ);
     bar.castShadow = true;
-    scene.add(bar);
+    detailTarget.add(bar);
 
     for (const px of [r.x1 + 0.3, r.x2 - 0.3]) {
       const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, r.y, 8), stanchionMat);
       leg.position.set(px, r.y * 0.5, midZ);
-      scene.add(leg);
+      detailTarget.add(leg);
     }
   }
 
@@ -598,20 +606,20 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
   sPostL.position.set(32.5, 1.375, -36.8);
   const sPostR = sPostL.clone();
   sPostR.position.x = 37.5;
-  scene.add(skateSign, sPostL, sPostR);
+  detailTarget.add(skateSign, sPostL, sPostR);
 
   // Dynamic Skateboard Visuals Map
   const boardMeshMap = new Map<string, { group: THREE.Group; wheels: THREE.Mesh[] }>();
 
   return {
-    update: (state, elapsedSec, dt) => {
+    update: (state, elapsedSec, dt, camX, camZ) => {
       // Update 3D Shop Items
       for (const item of state.shopItems) {
         let mesh = itemMeshMap.get(item.uid);
         if (!mesh) {
           mesh = createShopItemMesh(item.catalogId);
           itemMeshMap.set(item.uid, mesh);
-          scene.add(mesh);
+          interiorTarget.add(mesh);
         }
         const bob = !item.holderId && Math.hypot(item.vx, item.vz) < 0.05 ? Math.sin(elapsedSec * 2.5 + item.homeX) * 0.03 : 0;
         mesh.position.set(item.x, item.y + bob, item.z);
@@ -626,7 +634,7 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
         if (!entry) {
           entry = createSkateboardMesh(b.color, b.stripeColor);
           boardMeshMap.set(b.id, entry);
-          scene.add(entry.group);
+          detailTarget.add(entry.group);
         }
         entry.group.position.set(b.x, b.y, b.z);
         entry.group.rotation.order = 'YXZ';
@@ -640,6 +648,10 @@ export function buildCityFeatures3D(scene: THREE.Scene, maxAniso: number): CityF
             w.rotation.x += speed * dt * 3.5;
           }
         }
+      }
+
+      if (camX !== undefined && camZ !== undefined && Math.hypot(camX - 45, camZ - 13) > 75) {
+        return;
       }
 
       // Update live 3D Air Hockey Paddles & Puck on the Arcade table (North-South aligned)

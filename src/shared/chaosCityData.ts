@@ -4,7 +4,10 @@ export type DistrictId =
   | 'market'
   | 'park'
   | 'industrial'
-  | 'outskirts';
+  | 'outskirts'
+  | 'paddock'
+  | 'circuit'
+  | 'rapids';
 
 export const DISTRICT_NAMES: Record<DistrictId, string> = {
   square: 'Central Town Square',
@@ -13,6 +16,9 @@ export const DISTRICT_NAMES: Record<DistrictId, string> = {
   park: 'City Park',
   industrial: 'Industrial Zone',
   outskirts: 'Town Outskirts',
+  paddock: 'Kart Paddock & Pits',
+  circuit: 'Mega Kart Circuit',
+  rapids: 'Water Rapids Canyon',
 };
 
 export interface BoxCollider {
@@ -155,6 +161,11 @@ export function getTerrainHeightAt(x: number, z: number): number {
 }
 
 export function getDistrictAt(x: number, z: number): DistrictId {
+  if (x < -58.5) return 'rapids';
+  if (x > 58.5) {
+    if (x <= 90 && Math.abs(z) <= 72) return 'paddock';
+    return 'circuit';
+  }
   if (Math.abs(x) <= 18 && Math.abs(z) <= 18) return 'square';
   if (x < -19 && Math.abs(z) <= 36) return 'residential';
   if (x > 19 && Math.abs(z) <= 36) return 'market';
@@ -352,11 +363,13 @@ export const MAP_BOXES: BoxCollider[] = [
   { id: 'ind-cont-amber', x: 18, y: 3.2, z: 37, w: 3.6, h: 3.2, d: 8.0, kind: 'container', color: '#F59E0B' },
   { id: 'ind-cont-purple', x: 12, y: 0, z: 45, w: 8.0, h: 3.2, d: 3.6, kind: 'container', color: '#8B5CF6' },
 
-  // === NATURAL PERIMETER BOUNDARY WALLS / FENCES (±58.5m) ===
+  // === NATURAL PERIMETER BOUNDARY WALLS / FENCES (±58.5m, with open 10m East Paddock & West Rapids Gateways at z=-5..5) ===
   { id: 'bound-n', x: 0, y: 0, z: -59, w: 120, h: 3.0, d: 1.2, kind: 'fence' },
   { id: 'bound-s', x: 0, y: 0, z: 59, w: 120, h: 3.0, d: 1.2, kind: 'fence' },
-  { id: 'bound-w', x: -59, y: 0, z: 0, w: 1.2, h: 3.0, d: 120, kind: 'fence' },
-  { id: 'bound-e', x: 59, y: 0, z: 0, w: 1.2, h: 3.0, d: 120, kind: 'fence' },
+  { id: 'bound-w-n', x: -59, y: 0, z: -32.5, w: 1.2, h: 3.0, d: 55, kind: 'fence' },
+  { id: 'bound-w-s', x: -59, y: 0, z: 32.5, w: 1.2, h: 3.0, d: 55, kind: 'fence' },
+  { id: 'bound-e-n', x: 59, y: 0, z: -32.5, w: 1.2, h: 3.0, d: 55, kind: 'fence' },
+  { id: 'bound-e-s', x: 59, y: 0, z: 32.5, w: 1.2, h: 3.0, d: 55, kind: 'fence' },
 ];
 
 export const JUMP_PADS: JumpPadDef[] = [

@@ -10,6 +10,16 @@ class SoundManager {
   private musicTimer: number | null = null;
   private step = 0;
 
+  private kartEngineOsc: OscillatorNode | null = null;
+  private kartEngineSubOsc: OscillatorNode | null = null;
+  private kartEngineGain: GainNode | null = null;
+  private kartDriftGain: GainNode | null = null;
+  private kartDriftSource: AudioBufferSourceNode | null = null;
+
+  private rapidsNoiseSource: AudioBufferSourceNode | null = null;
+  private rapidsFilter: BiquadFilterNode | null = null;
+  private rapidsGain: GainNode | null = null;
+
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
@@ -42,6 +52,10 @@ class SoundManager {
     this.muted = m;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(m ? 0 : 0.75, this.ctx.currentTime, 0.03);
+    }
+    if (m && this.ctx) {
+      if (this.kartEngineGain) this.kartEngineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+      if (this.kartDriftGain) this.kartDriftGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -884,6 +898,284 @@ class SoundManager {
       gain.connect(this.sfxGain);
       noise.start(t);
     }
+  }
+
+  public updateKartEngine(active: boolean, speedRatio: number, boosting: boolean, drifting: boolean) {
+    if (!active || this.muted) {
+      if (this.ctx) {
+        const t = this.ctx.currentTime;
+        if (this.kartEngineGain) this.kartEngineGain.gain.setTargetAtTime(0, t, 0.04);
+        if (this.kartDriftGain) this.kartDriftGain.gain.setTargetAtTime(0, t, 0.04);
+      }
+      return;
+    }
+
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
+
+    if (!this.kartEngineOsc || !this.kartEngineGain || !this.kartEngineSubOsc) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 62;
+
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'triangle';
+      subOsc.frequency.value = 31;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 420;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(filter);
+      subOsc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start();
+      subOsc.start();
+
+      this.kartEngineOsc = osc;
+      this.kartEngineSubOsc = subOsc;
+      this.kartEngineGain = gain;
+    }
+
+    if (!this.kartDriftSource || !this.kartDriftGain) {
+      const bufLen = Math.floor(ctx.sampleRate * 1.2);
+      const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < bufLen; i++) {
+        ch[i] = Math.random() * 2 - 1;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1350;
+      bp.Q.value = 4.5;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.sfxGain);
+      src.start();
+
+      this.kartDriftSource = src;
+      this.kartDriftGain = gain;
+    }
+
+    const t = ctx.currentTime;
+    const clampedRatio = Math.max(0, Math.min(1.4, speedRatio));
+    const targetFreq = 58 + clampedRatio * 105 + (boosting ? 28 : 0);
+    this.kartEngineOsc.frequency.setTargetAtTime(targetFreq, t, 0.05);
+    this.kartEngineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, t, 0.05);
+    const engineVol = 0.045 + Math.min(1, clampedRatio) * 0.055 + (boosting ? 0.02 : 0);
+    this.kartEngineGain.gain.setTargetAtTime(engineVol, t, 0.06);
+
+    const driftVol = drifting && clampedRatio > 0.25 ? 0.08 : 0;
+    this.kartDriftGain.gain.setTargetAtTime(driftVol, t, 0.04);
+  }
+
+  public playKartEnter() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    [220, 330].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + i * 0.05);
+      gain.gain.setValueAtTime(0.18, t + i * 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.05 + 0.09);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.start(t + i * 0.05);
+      osc.stop(t + i * 0.05 + 0.1);
+    });
+  }
+
+  public playKartBoost() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(280, t);
+    osc.frequency.exponentialRampToValueAtTime(760, t + 0.22);
+    gain.gain.setValueAtTime(0.22, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.27);
+  }
+
+  public playKartBump(intensity = 1) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145, t);
+    osc.frequency.exponentialRampToValueAtTime(52, t + 0.11);
+    gain.gain.setValueAtTime(Math.min(0.32, 0.18 * intensity), t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.13);
+  }
+
+  public playKartLap(isFinalLap = false) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const notes = isFinalLap ? [587.33, 783.99, 987.77, 1174.66] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + i * 0.08);
+      gain.gain.setValueAtTime(0.24, t + i * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.08 + 0.22);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.start(t + i * 0.08);
+      osc.stop(t + i * 0.08 + 0.24);
+    });
+  }
+
+  public playRaceFinish() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t + i * 0.085);
+      gain.gain.setValueAtTime(0.24, t + i * 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.085 + 0.35);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.start(t + i * 0.085);
+      osc.stop(t + i * 0.085 + 0.37);
+    });
+  }
+
+  public updateRapidsAudio(active: boolean, speedNorm: number, inWaterfall: boolean, inTunnel: boolean) {
+    if (!active || this.muted) {
+      if (this.ctx && this.rapidsGain) {
+        this.rapidsGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
+      }
+      return;
+    }
+
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
+
+    if (!this.rapidsNoiseSource || !this.rapidsFilter || !this.rapidsGain) {
+      const bufLen = Math.floor(ctx.sampleRate * 1.8);
+      const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      for (let i = 0; i < bufLen; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.99765 * b0 + w * 0.099046;
+        b1 = 0.96300 * b1 + w * 0.2965164;
+        b2 = 0.57000 * b2 + w * 1.0526913;
+        ch[i] = (b0 + b1 + b2 + w * 0.1848) * 0.16;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 640;
+      filter.Q.value = 0.9;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      src.start();
+
+      this.rapidsNoiseSource = src;
+      this.rapidsFilter = filter;
+      this.rapidsGain = gain;
+    }
+
+    const t = ctx.currentTime;
+    const spd = Math.max(0, Math.min(1.4, speedNorm));
+    // Tunnel gives resonant deep low-mid echo; waterfalls widen upper spray hiss
+    const targetFreq = inTunnel ? 360 + spd * 180 : inWaterfall ? 1150 : 520 + spd * 540;
+    const targetQ = inTunnel ? 2.4 : inWaterfall ? 0.55 : 0.95;
+    const targetVol = Math.min(0.28, 0.03 + spd * 0.14 + (inWaterfall ? 0.11 : 0));
+
+    this.rapidsFilter.frequency.setTargetAtTime(targetFreq, t, 0.08);
+    this.rapidsFilter.Q.setTargetAtTime(targetQ, t, 0.08);
+    this.rapidsGain.gain.setTargetAtTime(targetVol, t, 0.08);
+  }
+
+  public playRapidsSplash(intensity = 1) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const dur = 0.32 + Math.min(0.22, intensity * 0.15);
+    const bufLen = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      const env = Math.pow(1 - i / bufLen, 1.4);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1100 + intensity * 400, t);
+    filter.frequency.exponentialRampToValueAtTime(360, t + dur);
+    filter.Q.value = 0.85;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(Math.min(0.32, 0.15 + intensity * 0.16), t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    src.start(t);
+  }
+
+  public playRapidsBump(intensity = 0.8) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    // Rubber inflatable pontoon thud
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(115, t);
+    osc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    gain.gain.setValueAtTime(Math.min(0.32, 0.14 + intensity * 0.18), t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.15);
   }
 }
 

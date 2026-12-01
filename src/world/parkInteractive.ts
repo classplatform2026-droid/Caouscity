@@ -10,6 +10,7 @@ import {
   ParkStateSnapshot,
 } from '../shared/parkData';
 import { createSignTexture } from './textures';
+import { RenderCache } from './renderCache';
 
 export interface ParkVisualRefs {
   swingPivots: [THREE.Group, THREE.Group];
@@ -22,10 +23,11 @@ export interface ParkVisualRefs {
   leavesData: Array<{ baseX: number; baseY: number; baseZ: number; phase: number; speed: number }>;
   butterflies: Array<{ group: THREE.Group; wingL: THREE.Mesh; wingR: THREE.Mesh; cx: number; cy: number; cz: number; radius: number; speed: number; phase: number }>;
   fountainBurstRing: THREE.Mesh;
-  update: (state: ParkStateSnapshot, elapsedSec: number, dt: number, nowMs: number) => void;
+  update: (state: ParkStateSnapshot, elapsedSec: number, dt: number, nowMs: number, skipAmbient?: boolean) => void;
 }
 
-export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): ParkVisualRefs {
+export function buildInteractivePark(scene: THREE.Scene, maxAniso: number, cache?: RenderCache): ParkVisualRefs {
+  const parkTarget: THREE.Object3D = cache ? cache.zones.parkGroup : scene;
   // === 1. INTERACTIVE SWING PIVOTS (2 seats hanging from top bar y=3.0) ===
   const chainMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.72, roughness: 0.28 });
   const seatMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.45 });
@@ -48,7 +50,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     seat.position.set(0, -L, 0);
     seat.castShadow = true;
     pivot.add(seat);
-    scene.add(pivot);
+    parkTarget.add(pivot);
     swingPivots.push(pivot);
   }
 
@@ -60,7 +62,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
   const fulcrumAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.9, 8), fulcrumMat);
   fulcrumAxle.rotation.x = Math.PI / 2;
   fulcrumAxle.position.set(PARK_SEESAW.x, PARK_SEESAW.y, PARK_SEESAW.z);
-  scene.add(fulcrumBase, fulcrumAxle);
+  parkTarget.add(fulcrumBase, fulcrumAxle);
 
   const seesawPlank = new THREE.Group();
   seesawPlank.position.set(PARK_SEESAW.x, PARK_SEESAW.y, PARK_SEESAW.z);
@@ -87,7 +89,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     handle.rotation.y = Math.PI / 2;
     seesawPlank.add(cushion, handle);
   });
-  scene.add(seesawPlank);
+  parkTarget.add(seesawPlank);
 
   // === 3. PLAYGROUND SLIDE CHUTE (extends park-slide-top -12, 2.4, -38.1 down to -42.5) ===
   const chuteLen = Math.hypot(
@@ -118,7 +120,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     rail.rotation.x = -chuteAngle;
     chuteGroup.add(rail);
   }
-  scene.add(chuteGroup);
+  parkTarget.add(chuteGroup);
 
   // === 4. BASKETBALL COURT, HOOP, NET & BOUNCY BASKETBALL (13, 0, -49) ===
   const courtPad = new THREE.Mesh(
@@ -128,7 +130,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
   courtPad.rotation.x = -Math.PI / 2;
   courtPad.position.set(PARK_HOOP.courtCenterX, 0.025, PARK_HOOP.courtCenterZ);
   courtPad.receiveShadow = true;
-  scene.add(courtPad);
+  parkTarget.add(courtPad);
 
   // White court perimeter border & key lines
   const lineMat = new THREE.MeshStandardMaterial({
@@ -141,7 +143,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
   const keyBox = new THREE.Mesh(new THREE.RingGeometry(1.75, 1.92, 20, 1, 0, Math.PI), lineMat);
   keyBox.rotation.x = -Math.PI / 2;
   keyBox.position.set(PARK_HOOP.x, 0.032, PARK_HOOP.z + 2.3);
-  scene.add(keyBox);
+  parkTarget.add(keyBox);
 
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.68 });
   const hoopPole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 3.6, 10), poleMat);
@@ -171,7 +173,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     new THREE.MeshStandardMaterial({ color: 0xf8fafc, wireframe: true, roughness: 0.7 })
   );
   hoopNet.position.set(PARK_HOOP.rimX, PARK_HOOP.rimY - 0.28, PARK_HOOP.rimZ);
-  scene.add(hoopPole, hoopArm, backboard, shooterSquare, rim, hoopNet);
+  parkTarget.add(hoopPole, hoopArm, backboard, shooterSquare, rim, hoopNet);
 
   // Basketball mesh
   const basketball = new THREE.Mesh(
@@ -185,7 +187,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
   const seamB = new THREE.Mesh(new THREE.TorusGeometry(0.242, 0.012, 5, 18), seamMat);
   seamB.rotation.y = Math.PI / 2;
   basketball.add(seamA, seamB);
-  scene.add(basketball);
+  parkTarget.add(basketball);
 
   // === 5. VENDING MACHINE ("CHAOS SODA" at -6.5, 0, -44.5) ===
   const vendGroup = new THREE.Group();
@@ -235,7 +237,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
   vendingCan.position.set(-0.14, 0.45, 0.56);
   vendingCan.visible = false;
   vendGroup.add(vendBody, vendHeader, vendGlass, vendTray, vendingCan);
-  scene.add(vendGroup);
+  parkTarget.add(vendGroup);
 
   // === 6. WOODEN PICNIC TABLES (2 sets with benches + tabletop snacks) ===
   const picnicWoodMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.72 });
@@ -272,7 +274,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     );
     plate.position.set(0.35, 0.8, -0.08);
     tg.add(cup, plate);
-    scene.add(tg);
+    parkTarget.add(tg);
   }
 
   // === 7. KNOCKABLE PARK GARBAGE BINS (3 dynamic bins) ===
@@ -291,7 +293,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     rimMesh.position.y = 0.9;
     bg.add(body, rimMesh);
     bg.position.set(b.x, 0, b.z);
-    scene.add(bg);
+    parkTarget.add(bg);
     binMeshes.set(b.id, bg);
   }
 
@@ -326,7 +328,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     leavesMesh.setColorAt(i, cTmp);
   }
   leavesMesh.computeBoundingSphere();
-  scene.add(leavesMesh);
+  parkTarget.add(leavesMesh);
 
   // Butterflies (8 lightweight 2-wing groups fluttering around pond, flowers & trees)
   const butterflies: ParkVisualRefs['butterflies'] = [];
@@ -355,7 +357,7 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
     wingR.position.x = 0.07;
     bg.add(wingL, wingR);
     bg.position.set(bx, by, bz);
-    scene.add(bg);
+    parkTarget.add(bg);
     butterflies.push({
       group: bg,
       wingL,
@@ -384,10 +386,10 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
   );
   fountainBurstRing.position.set(0, 2.5, 0);
   fountainBurstRing.visible = false;
-  scene.add(fountainBurstRing);
+  (cache ? cache.zones.cityStructures : scene).add(fountainBurstRing);
 
   // Reusable update method (zero per-frame heap allocations)
-  const update = (state: ParkStateSnapshot, elapsedSec: number, _dt: number, nowMs: number) => {
+  const update = (state: ParkStateSnapshot, elapsedSec: number, _dt: number, nowMs: number, skipAmbient = false) => {
     // Swings
     swingPivots[0].rotation.x = state.swingAngles[0] || 0;
     swingPivots[1].rotation.x = state.swingAngles[1] || 0;
@@ -430,37 +432,39 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number): Park
       }
     }
 
-    // Falling/swirling tree leaves
-    for (let i = 0; i < leafCount; i++) {
-      const ld = leavesData[i];
-      const drop = ((elapsedSec * ld.speed + ld.phase) % 3.2);
-      dummy.position.set(
-        ld.baseX + Math.sin(elapsedSec * 1.4 + ld.phase) * 0.65,
-        Math.max(0.08, ld.baseY + 1.4 - drop),
-        ld.baseZ + Math.cos(elapsedSec * 1.2 + ld.phase) * 0.65
-      );
-      dummy.rotation.set(
-        elapsedSec * 2 + ld.phase,
-        elapsedSec * 1.5,
-        Math.sin(elapsedSec * 2 + ld.phase) * 0.8
-      );
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      leavesMesh.setMatrixAt(i, dummy.matrix);
-    }
-    leavesMesh.instanceMatrix.needsUpdate = true;
+    if (!skipAmbient) {
+      // Falling/swirling tree leaves
+      for (let i = 0; i < leafCount; i++) {
+        const ld = leavesData[i];
+        const drop = ((elapsedSec * ld.speed + ld.phase) % 3.2);
+        dummy.position.set(
+          ld.baseX + Math.sin(elapsedSec * 1.4 + ld.phase) * 0.65,
+          Math.max(0.08, ld.baseY + 1.4 - drop),
+          ld.baseZ + Math.cos(elapsedSec * 1.2 + ld.phase) * 0.65
+        );
+        dummy.rotation.set(
+          elapsedSec * 2 + ld.phase,
+          elapsedSec * 1.5,
+          Math.sin(elapsedSec * 2 + ld.phase) * 0.8
+        );
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        leavesMesh.setMatrixAt(i, dummy.matrix);
+      }
+      leavesMesh.instanceMatrix.needsUpdate = true;
 
-    // Fluttering butterflies
-    for (const bf of butterflies) {
-      const t = elapsedSec * bf.speed + bf.phase;
-      const nx = bf.cx + Math.cos(t) * bf.radius;
-      const nz = bf.cz + Math.sin(t * 1.3) * bf.radius;
-      const ny = bf.cy + Math.sin(t * 2.7) * 0.35;
-      bf.group.position.set(nx, ny, nz);
-      bf.group.rotation.y = Math.atan2(-Math.sin(t), Math.cos(t * 1.3));
-      const flap = Math.sin(elapsedSec * 18 + bf.phase) * 0.9;
-      bf.wingL.rotation.y = flap;
-      bf.wingR.rotation.y = -flap;
+      // Fluttering butterflies
+      for (const bf of butterflies) {
+        const t = elapsedSec * bf.speed + bf.phase;
+        const nx = bf.cx + Math.cos(t) * bf.radius;
+        const nz = bf.cz + Math.sin(t * 1.3) * bf.radius;
+        const ny = bf.cy + Math.sin(t * 2.7) * 0.35;
+        bf.group.position.set(nx, ny, nz);
+        bf.group.rotation.y = Math.atan2(-Math.sin(t), Math.cos(t * 1.3));
+        const flap = Math.sin(elapsedSec * 18 + bf.phase) * 0.9;
+        bf.wingL.rotation.y = flap;
+        bf.wingR.rotation.y = -flap;
+      }
     }
 
     // Fountain Burst Ring

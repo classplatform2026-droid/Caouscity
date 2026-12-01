@@ -9,6 +9,8 @@ import {
   KartTrackSample,
 } from '../shared/kartTrackData';
 import { createAsphaltBumpTexture, createBarkTexture, createSidewalkTexture } from './textures';
+import { KartObstaclesSnapshot, TRACK_GAP_SAMPLE_RANGES } from '../shared/kartObstacles';
+import { buildKartObstacles3D } from './kartObstacles3D';
 import type { RenderCache } from './renderCache';
 
 export interface KartCircuit3DHandle {
@@ -16,7 +18,9 @@ export interface KartCircuit3DHandle {
     phase: 'lobby' | 'countdown' | 'playing' | 'results',
     countdownRemaining: number,
     elapsedTime: number,
-    skipAmbient?: boolean
+    skipAmbient?: boolean,
+    obstacles?: KartObstaclesSnapshot,
+    worldTimeSec?: number
   ) => void;
 }
 
@@ -173,7 +177,8 @@ function buildRibbonGeometry(
   rightLat: number,
   yOffset: number,
   uvTileMeters: number,
-  closed = true
+  closed = true,
+  skipRanges?: ReadonlyArray<readonly [number, number]>
 ): THREE.BufferGeometry {
   const count = samples.length;
   const ringCount = closed ? count + 1 : count;
@@ -222,12 +227,23 @@ function buildRibbonGeometry(
     uvs[baseUv + 3] = vCoord;
 
     if (i < ringCount - 1) {
-      const v0 = i * 2;
-      const v1 = v0 + 1;
-      const v2 = v0 + 2;
-      const v3 = v0 + 3;
-      indices.push(v0, v2, v1);
-      indices.push(v1, v2, v3);
+      let skipSeg = false;
+      if (skipRanges) {
+        for (let r = 0; r < skipRanges.length; r++) {
+          if (i >= skipRanges[r][0] && i < skipRanges[r][1]) {
+            skipSeg = true;
+            break;
+          }
+        }
+      }
+      if (!skipSeg) {
+        const v0 = i * 2;
+        const v1 = v0 + 1;
+        const v2 = v0 + 2;
+        const v3 = v0 + 3;
+        indices.push(v0, v2, v1);
+        indices.push(v1, v2, v3);
+      }
     }
   }
 
@@ -256,14 +272,15 @@ export function buildKartCircuit3D(
   const sideTex = createSidewalkTexture(maxAniso, 8, 8);
   const barkTex = createBarkTexture(maxAniso);
 
-  // 1. Main 16m-wide Weathered Asphalt Track Ribbon (closed 2.25 km loop)
+  // 1. Main 16m-wide Weathered Asphalt Track Ribbon (closed 2.25 km loop with physical obstacle chasms)
   const asphaltGeo = buildRibbonGeometry(
     TRACK_SAMPLES,
     -KART_TRACK_HALF_WIDTH,
     KART_TRACK_HALF_WIDTH,
     0.04,
     14,
-    true
+    true,
+    TRACK_GAP_SAMPLE_RANGES
   );
   const asphaltMat = new THREE.MeshStandardMaterial({
     map: asphaltTex,
@@ -284,7 +301,8 @@ export function buildKartCircuit3D(
     KART_BARRIER_HALF_WIDTH + 0.35,
     -0.44,
     12,
-    true
+    true,
+    TRACK_GAP_SAMPLE_RANGES
   );
   const deckTopGeo = buildRibbonGeometry(
     TRACK_SAMPLES,
@@ -292,7 +310,8 @@ export function buildKartCircuit3D(
     KART_BARRIER_HALF_WIDTH + 0.35,
     0.01,
     12,
-    true
+    true,
+    TRACK_GAP_SAMPLE_RANGES
   );
   const deckMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 });
   const deckTop = new THREE.Mesh(deckTopGeo, deckMat);
@@ -311,7 +330,8 @@ export function buildKartCircuit3D(
     -KART_TRACK_HALF_WIDTH,
     0.068,
     5.5,
-    true
+    true,
+    TRACK_GAP_SAMPLE_RANGES
   );
   const rightKerbGeo = buildRibbonGeometry(
     TRACK_SAMPLES,
@@ -319,7 +339,8 @@ export function buildKartCircuit3D(
     KART_TRACK_HALF_WIDTH + 0.9,
     0.068,
     5.5,
-    true
+    true,
+    TRACK_GAP_SAMPLE_RANGES
   );
   const leftKerbMesh = new THREE.Mesh(leftKerbGeo, kerbMat);
   const rightKerbMesh = new THREE.Mesh(rightKerbGeo, kerbMat);
@@ -465,6 +486,7 @@ export function buildKartCircuit3D(
       }
     });
     tiresInst.computeBoundingSphere();
+    cache?.registerDistanceDetail(tiresInst, 280, 220, 2, 0);
     detailTarget.add(tiresInst);
   }
 
@@ -618,6 +640,8 @@ export function buildKartCircuit3D(
     fans.computeBoundingSphere();
     catEyes.computeBoundingSphere();
     mainTarget.add(arches, ribs, strips);
+    cache?.registerDistanceDetail(fans, 240, 350, 5, 0);
+    cache?.registerDistanceDetail(catEyes, 220, 350, 2, 0);
     detailTarget.add(fans, catEyes);
 
     // Concrete Tunnel Entrance & Exit Portals with Illuminated Signs
@@ -1021,6 +1045,7 @@ export function buildKartCircuit3D(
     spectatorsInst.setColorAt(idx, cWork);
   });
   spectatorsInst.computeBoundingSphere();
+  cache?.registerDistanceDetail(spectatorsInst, 240, 210, 2, 0);
   detailTarget.add(spectatorsInst);
 
   // 9. Animated Boost Pads on Track
@@ -1138,8 +1163,11 @@ export function buildKartCircuit3D(
   bouldersInst.computeBoundingSphere();
   detailTarget.add(bouldersInst);
 
+  // 12. Extreme Go-Kart Track Dynamic Obstacles (12 Interactive Obstacle Systems)
+  const obstacles3D = buildKartObstacles3D(mainTarget, detailTarget, maxAniso, cache);
+
   return {
-    update: (phase, countdownRemaining, elapsedTime, skipAmbient = false) => {
+    update: (phase, countdownRemaining, elapsedTime, skipAmbient = false, obstacles, worldTimeSec) => {
       if (!skipAmbient) {
         // Animate glowing boost pad chevrons
         boostTex.offset.y = -(elapsedTime * 1.4) % 1;
@@ -1149,6 +1177,9 @@ export function buildKartCircuit3D(
           flagMeshes[f].rotation.y = Math.sin(elapsedTime * 4.2 + f * 1.3) * 0.22;
         }
       }
+
+      const simTimeSec = obstacles ? (worldTimeSec ?? elapsedTime) - obstacles.epochSec : elapsedTime;
+      obstacles3D.update(simTimeSec, obstacles, skipAmbient);
 
       // Animate 5-light F1/Kart Countdown Gantry
       if (phase === 'countdown') {

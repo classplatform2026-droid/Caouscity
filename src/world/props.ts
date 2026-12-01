@@ -17,13 +17,16 @@ import { createHazardStripeTexture } from '../game/textures';
 import { createSignTexture } from './textures';
 import { BatchCollector, RenderCache } from './renderCache';
 
+import { FOUNTAIN_SURFACE_Y, POND_SURFACE_Y } from '../shared/waterPhysics';
+
 export interface AnimatedWorldProps {
   movingPlatformMeshes: Array<{ def: (typeof MOVING_PLATFORMS)[number]; mesh: THREE.Mesh }>;
   jumpPadMeshes: THREE.Group[];
   crateMeshes: Array<{ def: (typeof WEAPON_CRATES)[number]; group: THREE.Group }>;
   bumperMeshes: THREE.Group[];
-  duckMeshes: Array<{ group: THREE.Group; phase: number }>;
+  duckMeshes: Array<{ group: THREE.Group; baseX: number; baseZ: number; phase: number }>;
   fountainJet: THREE.Mesh;
+  updateFountainWater: (elapsedSec: number, burstActive: boolean) => void;
   roundabout: THREE.Group;
   statueTop: THREE.Group;
 }
@@ -188,20 +191,104 @@ export function buildPropsAndLandmarks(
   const hazardTex = createHazardStripeTexture(maxAniso);
 
   // === 1. RIDICULOUS GOLDEN BANANA-DUCK STATUE FOUNTAIN (Central Square 0, 0) ===
+  const fountainTimeUniform = { value: 0 };
+  const fountainBurstUniform = { value: 0 };
+
   const rimStoneMat = cache ? cache.stdMat(0xcbd5e1, { roughness: 0.65 }) : new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.65 });
   const rimBevel = new THREE.Mesh(
-    cache ? cache.torusGeo(3.25, 0.24, 8, 24) : new THREE.TorusGeometry(3.25, 0.24, 8, 24),
+    cache ? cache.torusGeo(3.25, 0.25, 10, 32) : new THREE.TorusGeometry(3.25, 0.25, 10, 32),
     rimStoneMat
   );
   rimBevel.rotation.x = Math.PI / 2;
-  rimBevel.position.set(0, 0.77, 0);
+  rimBevel.position.set(0, 0.85, 0);
   structTarget.add(rimBevel);
 
-  const waterDisc = new THREE.Mesh(
-    cache ? cache.cylGeo(3.0, 3.0, 0.16, 24) : new THREE.CylinderGeometry(3.0, 3.0, 0.16, 24),
-    cache ? cache.stdMat(0x38bdf8, { transparent: true, opacity: 0.85, roughness: 0.12, metalness: 0.25 }) : new THREE.MeshStandardMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, roughness: 0.12, metalness: 0.25 })
-  );
-  waterDisc.position.set(0, 0.76, 0);
+  // Dark mosaic tiled fountain basin floor beneath water
+  const basinFloorGeo = new THREE.CircleGeometry(3.05, 32);
+  basinFloorGeo.rotateX(-Math.PI / 2);
+  const basinFloorMat = new THREE.MeshStandardMaterial({ color: 0x1e4e68, roughness: 0.35, metalness: 0.12 });
+  basinFloorMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = fountainTimeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vBasinXZ;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBasinXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec2 vBasinXZ;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float bRad = length(vBasinXZ);
+        float tileCheck = step(0.0, sin(bRad * 14.0) * sin(atan(vBasinXZ.y, vBasinXZ.x) * 18.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb * 0.82, vec3(0.14, 0.45, 0.58), tileCheck * 0.35);
+        float caust = pow(0.5 + 0.5 * sin(bRad * 9.0 - uTime * 4.5) * cos(atan(vBasinXZ.y, vBasinXZ.x) * 6.0 + uTime * 2.5), 3.0);
+        diffuseColor.rgb += vec3(0.20, 0.44, 0.52) * caust;`
+      );
+  };
+  const basinFloor = new THREE.Mesh(basinFloorGeo, basinFloorMat);
+  basinFloor.position.set(0, 0.785, 0);
+  basinFloor.receiveShadow = true;
+  structTarget.add(basinFloor);
+
+  // Animated concentric PBR fountain water surface
+  const fountainWaterGeo = new THREE.RingGeometry(0.92, 3.06, 40, 10);
+  fountainWaterGeo.rotateX(-Math.PI / 2);
+  const fountainWaterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.8,
+    roughness: 0.05,
+    metalness: 0.12,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.5,
+    depthWrite: false,
+  });
+  cache?.registerClearcoatMat(fountainWaterMat, 1.0);
+  fountainWaterMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = fountainTimeUniform;
+    shader.uniforms.uBurst = fountainBurstUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uBurst;\nvarying vec2 vFWPos;')
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        float fR_n = max(0.001, length(position.xz));
+        float fAmpN = mix(0.015, 0.042, uBurst);
+        float dHdr = fAmpN * 7.5 * cos(fR_n * 7.5 - uTime * 6.5);
+        objectNormal = normalize(vec3(-(position.x / fR_n) * dHdr * 1.8, 1.0, -(position.z / fR_n) * dHdr * 1.8));`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float fR = length(transformed.xz);
+        float fAmp = mix(0.015, 0.042, uBurst);
+        transformed.y += fAmp * sin(fR * 7.5 - uTime * 6.5);
+        vFWPos = transformed.xz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uBurst;\nvarying vec2 vFWPos;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float rDist = length(vFWPos);
+        float ang = atan(vFWPos.y, vFWPos.x);
+        float ringWave = 0.5 + 0.5 * sin(rDist * 11.0 - uTime * 7.5 + sin(ang * 4.0) * 0.6);
+        float pedFoam = (1.0 - smoothstep(1.05, 1.55, rDist)) * (0.6 + 0.4 * ringWave);
+        float arcHit = 0.0;
+        for (int k = 0; k < 4; k++) {
+          float aK = float(k) * 1.570796;
+          vec2 hitPt = vec2(cos(aK), sin(aK)) * 2.15;
+          arcHit += 1.0 - smoothstep(0.12, 0.56, length(vFWPos - hitPt));
+        }
+        float rimFoam = (1.0 - smoothstep(0.0, 0.25, 3.06 - rDist)) * 0.65;
+        float foam = clamp(pedFoam * 0.8 + arcHit * (0.55 + 0.35 * sin(uTime * 11.0)) + rimFoam + uBurst * 0.28 * ringWave, 0.0, 1.0);
+        vec3 baseWater = mix(vec3(0.05, 0.58, 0.85), vec3(0.28, 0.84, 0.96), ringWave * 0.55);
+        diffuseColor.rgb = mix(baseWater, vec3(0.94, 0.99, 1.0), foam);
+        diffuseColor.a = clamp(0.62 + foam * 0.34, 0.58, 0.95);`
+      );
+  };
+  const waterDisc = new THREE.Mesh(fountainWaterGeo, fountainWaterMat);
+  waterDisc.position.set(0, FOUNTAIN_SURFACE_Y, 0);
   structTarget.add(waterDisc);
 
   const upperBowl = new THREE.Mesh(
@@ -211,11 +298,55 @@ export function buildPropsAndLandmarks(
   upperBowl.position.set(0, 2.75, 0);
   structTarget.add(upperBowl);
 
+  const fountainStreamMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: fountainTimeUniform,
+      uBurst: fountainBurstUniform,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uBurst;
+      varying vec2 vUv;
+      void main() {
+        float flow = sin(vUv.x * 16.0 - uTime * (10.0 + uBurst * 6.0)) * 0.5 + 0.5;
+        float streak = sin(vUv.y * 18.0 + uTime * 3.0) * 0.5 + 0.5;
+        vec3 col = mix(vec3(0.32, 0.82, 0.98), vec3(0.93, 0.99, 1.0), flow * 0.65 + streak * 0.25);
+        float endFade = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+        gl_FragColor = vec4(col, (0.58 + flow * 0.3) * endFade);
+      }
+    `,
+  });
+
+  // 4 Graceful parabolic water streams cascading from upper bowl to lower basin
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(ca * 1.38, 2.76, sa * 1.38),
+      new THREE.Vector3(ca * 2.02, 2.38, sa * 2.02),
+      new THREE.Vector3(ca * 2.15, FOUNTAIN_SURFACE_Y + 0.02, sa * 2.15)
+    );
+    const arcGeo = new THREE.TubeGeometry(curve, 12, 0.09, 6, false);
+    const arcMesh = new THREE.Mesh(arcGeo, fountainStreamMat);
+    structTarget.add(arcMesh);
+  }
+
   const fountainJet = new THREE.Mesh(
-    cache ? cache.cylGeo(0.35, 0.7, 2.2, 10) : new THREE.CylinderGeometry(0.35, 0.7, 2.2, 10),
-    cache ? cache.stdMat(0xbae6fd, { transparent: true, opacity: 0.72, emissive: 0x0ea5e9, emissiveIntensity: 0.3 }) : new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.72, emissive: 0x0ea5e9, emissiveIntensity: 0.3 })
+    cache ? cache.cylGeo(0.28, 0.66, 2.25, 12, 1, true) : new THREE.CylinderGeometry(0.28, 0.66, 2.25, 12, 1, true),
+    fountainStreamMat
   );
-  fountainJet.position.set(0, 3.6, 0);
+  fountainJet.position.set(0, 3.62, 0);
   structTarget.add(fountainJet);
 
   const statueTop = new THREE.Group();
@@ -476,17 +607,17 @@ export function buildPropsAndLandmarks(
   }
   parkTarget.add(roundabout);
 
-  const duckMeshes: Array<{ group: THREE.Group; phase: number }> = [];
+  const duckMeshes: Array<{ group: THREE.Group; baseX: number; baseZ: number; phase: number }> = [];
   for (const [dx, dz, ph] of [
     [9.5, -38, 0.4],
     [16.5, -32, 2.2],
     [15, -39, 4.1],
   ]) {
     const d = createRubberDuck();
-    d.position.set(dx, -0.2, dz);
+    d.position.set(dx, POND_SURFACE_Y - 0.05, dz);
     d.rotation.y = ph;
     parkTarget.add(d);
-    duckMeshes.push({ group: d, phase: ph });
+    duckMeshes.push({ group: d, baseX: dx, baseZ: dz, phase: ph });
   }
 
   // === 6. FUNNY DECORATIVE DETAILS ===
@@ -606,6 +737,11 @@ export function buildPropsAndLandmarks(
     bumperMeshes,
     duckMeshes,
     fountainJet,
+    updateFountainWater(elapsedSec: number, burstActive: boolean) {
+      fountainTimeUniform.value = elapsedSec;
+      const target = burstActive ? 1 : 0;
+      fountainBurstUniform.value += (target - fountainBurstUniform.value) * 0.14;
+    },
     roundabout,
     statueTop,
   };

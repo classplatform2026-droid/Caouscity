@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { HILLS, getTerrainHeightAt } from '../shared/chaosCityData';
+import { getPondBedHeightAt, getPondWaveHeightAt, POND_SURFACE_Y } from '../shared/waterPhysics';
 import { getCircuitTerrainBlend } from '../shared/kartTrackData';
 import { getRapidsTerrainBlend } from '../shared/rapidsData';
 import { createWaterTexture } from '../game/textures';
@@ -9,6 +10,8 @@ import { BatchCollector, RenderCache } from './renderCache';
 export interface TerrainRefs {
   waterTex: THREE.CanvasTexture;
   waterNormalTex: THREE.CanvasTexture;
+  updatePondWater: (elapsedSec: number) => void;
+  addPondRipple: (x: number, z: number, strength: number, elapsedSec: number) => void;
 }
 
 export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: RenderCache): TerrainRefs {
@@ -83,6 +86,9 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
       } else {
         y = envY;
       }
+    } else if (x >= 5.5 && x <= 20.5 && z >= -42.5 && z <= -27.5) {
+      // Slightly recess coarse 4m terrain grid beneath the high-res 32x32 sculpted pond basin mesh
+      y -= 0.22;
     }
     pos.setY(i, y);
 
@@ -172,29 +178,226 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
   marketPaving.receiveShadow = true;
   structTarget.add(marketPaving);
 
-  // === CITY PARK POND WATER & SHORELINE DETAILS (x: 6..20, z: -42..-28) ===
+  // === CITY PARK POND: SCULPTED CAUSTIC BED, PBR WAVE WATER, BRIDGE PILINGS & SHORELINE ===
+  const pondTimeUniform = { value: 0 };
+  const pondRipples = [
+    new THREE.Vector4(0, 0, -99, 0),
+    new THREE.Vector4(0, 0, -99, 0),
+    new THREE.Vector4(0, 0, -99, 0),
+    new THREE.Vector4(0, 0, -99, 0),
+  ];
+  let pondRippleCursor = 0;
+
+  // High-res 32x32 sculpted sandy/pebble pond basin matching getPondBedHeightAt()
+  const pondBedGeo = new THREE.PlaneGeometry(15.4, 15.4, 32, 32);
+  pondBedGeo.rotateX(-Math.PI / 2);
+  pondBedGeo.translate(13, 0, -35);
+  const bedPos = pondBedGeo.attributes.position;
+  const bedColors = new Float32Array(bedPos.count * 3);
+  const cBedShore = new THREE.Color(0xdcc38e);
+  const cBedSlope = new THREE.Color(0x52736d);
+  const cBedDeep = new THREE.Color(0x164a5e);
+  const cBedWork = new THREE.Color();
+
+  for (let i = 0; i < bedPos.count; i++) {
+    const bx = bedPos.getX(i);
+    const bz = bedPos.getZ(i);
+    const dx = Math.abs(bx - 13);
+    const dz = Math.abs(bz + 35);
+    const outDist = Math.max(0, dx - 6.5, dz - 6.5);
+    let by: number;
+    if (outDist > 0) {
+      // Gently tuck outer apron under surrounding grass terrain to avoid seam gaps
+      by = -0.02 - outDist * 0.14;
+      cBedWork.copy(cBedShore).lerp(cMeadow, 0.25);
+    } else {
+      by = getPondBedHeightAt(bx, bz);
+      const depthNorm = THREE.MathUtils.clamp((-by - 0.14) / 1.42, 0, 1);
+      if (depthNorm < 0.4) {
+        cBedWork.copy(cBedShore).lerp(cBedSlope, depthNorm / 0.4);
+      } else {
+        cBedWork.copy(cBedSlope).lerp(cBedDeep, (depthNorm - 0.4) / 0.6);
+      }
+    }
+    bedPos.setY(i, by);
+    bedColors[i * 3] = cBedWork.r;
+    bedColors[i * 3 + 1] = cBedWork.g;
+    bedColors[i * 3 + 2] = cBedWork.b;
+  }
+  pondBedGeo.setAttribute('color', new THREE.BufferAttribute(bedColors, 3));
+  pondBedGeo.computeVertexNormals();
+
+  const pondBedMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  pondBedMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = pondTimeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBedWorldPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBedWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec3 vBedWorldPos;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (vBedWorldPos.y < -0.09) {
+          float c1 = sin(vBedWorldPos.x * 3.1 + sin(vBedWorldPos.z * 2.4 + uTime * 2.0) + uTime * 1.6);
+          float c2 = cos(vBedWorldPos.z * 3.4 - sin(vBedWorldPos.x * 2.7 - uTime * 1.8) - uTime * 1.3);
+          float caustic = pow(clamp(0.5 + 0.5 * c1 * c2, 0.0, 1.0), 4.0) * smoothstep(-0.08, -0.38, vBedWorldPos.y);
+          diffuseColor.rgb += vec3(0.22, 0.46, 0.52) * caustic;
+        }`
+      );
+  };
+  const pondBedMesh = new THREE.Mesh(pondBedGeo, pondBedMat);
+  pondBedMesh.receiveShadow = true;
+  structTarget.add(pondBedMesh);
+
+  // Subdivided PBR Pond Water Surface with wave displacement, analytical normals, depth color, foam & interactive ripples
   const pondWaterMat = new THREE.MeshPhysicalMaterial({
     map: waterTex,
     normalMap: waterNormalTex,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-    color: 0x0ea5e9,
+    normalScale: new THREE.Vector2(0.52, 0.52),
+    color: 0xffffff,
     transparent: true,
-    opacity: 0.84,
-    roughness: 0.08,
+    opacity: 0.86,
+    roughness: 0.06,
     metalness: 0.14,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.4,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.55,
+    depthWrite: false,
   });
-  cache?.registerNormalMat(pondWaterMat, 0.45);
-  cache?.registerClearcoatMat(pondWaterMat, 0.9);
-  const pondWater = new THREE.Mesh(
-    cache ? cache.planeGeo(13.6, 13.6) : new THREE.PlaneGeometry(13.6, 13.6),
-    pondWaterMat
-  );
-  pondWater.rotation.x = -Math.PI / 2;
-  pondWater.position.set(13, -0.14, -35);
+  pondWaterMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = pondTimeUniform;
+    shader.uniforms.uRipple0 = { value: pondRipples[0] };
+    shader.uniforms.uRipple1 = { value: pondRipples[1] };
+    shader.uniforms.uRipple2 = { value: pondRipples[2] };
+    shader.uniforms.uRipple3 = { value: pondRipples[3] };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform vec4 uRipple0;
+        uniform vec4 uRipple1;
+        uniform vec4 uRipple2;
+        uniform vec4 uRipple3;
+        varying vec3 vWaterWorldPos;
+        float pondRippleDisp(vec2 xz, vec4 rp, float t) {
+          float age = t - rp.z;
+          if (age < 0.0 || age > 1.8 || rp.w <= 0.0) return 0.0;
+          float dist = length(xz - rp.xy);
+          float front = 0.25 + age * 2.8;
+          float env = exp(-abs(dist - front) * 3.8) * (1.0 - age / 1.8);
+          return sin((dist - front) * 14.0) * 0.032 * env * rp.w;
+        }`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        float wxN = position.x + 13.0;
+        float wzN = position.z - 35.0;
+        float dhdx = 0.022 * 1.15 * cos(wxN * 1.15 + uTime * 2.1) * cos(wzN * 1.05 - uTime * 1.7)
+                   + 0.014 * 1.8 * cos((wxN - wzN) * 1.8 + uTime * 2.9);
+        float dhdz = -0.022 * 1.05 * sin(wxN * 1.15 + uTime * 2.1) * sin(wzN * 1.05 - uTime * 1.7)
+                   - 0.014 * 1.8 * cos((wxN - wzN) * 1.8 + uTime * 2.9);
+        objectNormal = normalize(vec3(-dhdx * 2.2, 1.0, -dhdz * 2.2));`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float wx = transformed.x + 13.0;
+        float wz = transformed.z - 35.0;
+        float w1 = 0.022 * sin(wx * 1.15 + uTime * 2.1) * cos(wz * 1.05 - uTime * 1.7);
+        float w2 = 0.014 * sin((wx - wz) * 1.8 + uTime * 2.9);
+        float rDisp = pondRippleDisp(vec2(wx, wz), uRipple0, uTime)
+                    + pondRippleDisp(vec2(wx, wz), uRipple1, uTime)
+                    + pondRippleDisp(vec2(wx, wz), uRipple2, uTime)
+                    + pondRippleDisp(vec2(wx, wz), uRipple3, uTime);
+        transformed.y += w1 + w2 + rDisp;
+        vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform vec4 uRipple0;
+        uniform vec4 uRipple1;
+        uniform vec4 uRipple2;
+        uniform vec4 uRipple3;
+        varying vec3 vWaterWorldPos;
+        float pondRippleRing(vec2 xz, vec4 rp, float t) {
+          float age = t - rp.z;
+          if (age < 0.0 || age > 1.8 || rp.w <= 0.0) return 0.0;
+          float dist = length(xz - rp.xy);
+          float front = 0.25 + age * 2.8;
+          return exp(-abs(dist - front) * 7.2) * (1.0 - age / 1.8) * rp.w;
+        }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float margin = min(6.5 - abs(vWaterWorldPos.x - 13.0), 6.5 - abs(vWaterWorldPos.z + 35.0));
+        float bedT = clamp(margin / 2.4, 0.0, 1.0);
+        float bedSmooth = bedT * bedT * (3.0 - 2.0 * bedT);
+        float bedY = -(0.14 + bedSmooth * 1.42);
+        float depth = max(0.02, vWaterWorldPos.y - bedY);
+
+        vec3 shallowCol = vec3(0.28, 0.84, 0.94);
+        vec3 midCol = vec3(0.05, 0.56, 0.80);
+        vec3 deepCol = vec3(0.02, 0.26, 0.44);
+        vec3 waterTint = mix(shallowCol, midCol, smoothstep(0.08, 0.65, depth));
+        waterTint = mix(waterTint, deepCol, smoothstep(0.65, 1.45, depth));
+
+        // Subtle texture shimmer from scrolling waterTex
+        float texLuma = dot(diffuseColor.rgb, vec3(0.333));
+        waterTint *= 0.86 + texLuma * 0.28;
+
+        // Shoreline & bridge-piling contact foam
+        float shoreWave = 0.65 + 0.35 * sin(vWaterWorldPos.x * 3.4 + vWaterWorldPos.z * 3.1 - uTime * 3.2);
+        float shoreFoam = (1.0 - smoothstep(0.03, 0.36, margin)) * shoreWave;
+
+        float pilFoam = 0.0;
+        pilFoam += 1.0 - smoothstep(0.18, 0.48, length(vWaterWorldPos.xz - vec2(8.5, -36.2)));
+        pilFoam += 1.0 - smoothstep(0.18, 0.48, length(vWaterWorldPos.xz - vec2(8.5, -33.8)));
+        pilFoam += 1.0 - smoothstep(0.18, 0.48, length(vWaterWorldPos.xz - vec2(17.5, -36.2)));
+        pilFoam += 1.0 - smoothstep(0.18, 0.48, length(vWaterWorldPos.xz - vec2(17.5, -33.8)));
+        float geyserGlow = (1.0 - smoothstep(0.3, 1.35, length(vWaterWorldPos.xz - vec2(10.0, -31.0))))
+                         * (0.5 + 0.5 * sin(uTime * 5.0));
+
+        float rMask = pondRippleRing(vWaterWorldPos.xz, uRipple0, uTime)
+                    + pondRippleRing(vWaterWorldPos.xz, uRipple1, uTime)
+                    + pondRippleRing(vWaterWorldPos.xz, uRipple2, uTime)
+                    + pondRippleRing(vWaterWorldPos.xz, uRipple3, uTime);
+
+        float foam = clamp(shoreFoam * 0.72 + pilFoam * 0.65 + rMask * 0.85 + geyserGlow * 0.42, 0.0, 1.0);
+        diffuseColor.rgb = mix(waterTint, vec3(0.92, 0.98, 1.0), foam);
+        diffuseColor.a = clamp(mix(0.42, 0.88, smoothstep(0.05, 1.1, depth)) + foam * 0.42, 0.36, 0.96);`
+      );
+  };
+  cache?.registerNormalMat(pondWaterMat, 0.52);
+  cache?.registerClearcoatMat(pondWaterMat, 1.0);
+
+  const pondWaterGeo = new THREE.PlaneGeometry(13.2, 13.2, 34, 34);
+  pondWaterGeo.rotateX(-Math.PI / 2);
+  const pondWater = new THREE.Mesh(pondWaterGeo, pondWaterMat);
+  pondWater.position.set(13, POND_SURFACE_Y, -35);
   structTarget.add(pondWater);
+
+  // Wooden Support Pilings beneath Park Pond Bridge extending to the deep pond bed
+  const pilingGeo = cache ? cache.cylGeo(0.16, 0.19, 1.65, 8) : new THREE.CylinderGeometry(0.16, 0.19, 1.65, 8);
+  const pilingMat = cache ? cache.stdMat(0x78350f, { roughness: 0.82 }) : new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.82 });
+  const pilingBatch = cache ? cache.createBatch() : new BatchCollector();
+  for (const px of [8.5, 17.5]) {
+    for (const pz of [-36.2, -33.8]) {
+      pilingBatch.add(pilingGeo, pilingMat, px, -0.78, pz, 0, 0, 0, 1, 1, 1, { castShadow: true });
+    }
+  }
+  const pilingObjs = pilingBatch.flushTo(structTarget as THREE.Group);
+  for (const o of pilingObjs) cache?.registerDetailShadowCaster(o);
 
   // Shoreline pebble boulders (InstancedMesh, skipping bridge approaches at z = -35 ± 2.0)
   const pebbleCoords: Array<[number, number, number]> = [];
@@ -230,7 +433,7 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
     [7.5, -29.2], [8.1, -29.7], [7.3, -30.4],
     [18.5, -29.3], [17.9, -29.9], [18.7, -30.5],
   ];
-  const stalkGeo = new THREE.CylinderGeometry(0.035, 0.045, 1.15, 5);
+  const stalkGeo = new THREE.CylinderGeometry(0.035, 0.045, 1.35, 5);
   const stalkMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.75 });
   const headGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.28, 6);
   const headMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 });
@@ -238,13 +441,14 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
   const reedHeads = new THREE.InstancedMesh(headGeo, headMat, reedSpots.length);
   reedSpots.forEach(([rx, rz], i) => {
     const tilt = ((i % 3) - 1) * 0.08;
-    dummy.position.set(rx, 0.18, rz);
+    const baseY = getPondBedHeightAt(rx, rz);
+    dummy.position.set(rx, baseY + 0.58, rz);
     dummy.rotation.set(tilt, i * 0.9, -tilt);
     dummy.scale.set(1, 0.9 + (i % 3) * 0.12, 1);
     dummy.updateMatrix();
     reedStalks.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(rx - tilt * 0.35, 0.62, rz + tilt * 0.35);
+    dummy.position.set(rx - tilt * 0.35, baseY + 1.05, rz + tilt * 0.35);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     reedHeads.setMatrixAt(i, dummy.matrix);
@@ -253,7 +457,7 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
   reedHeads.computeBoundingSphere();
   detailTarget.add(reedStalks, reedHeads);
 
-  // Floating Lily Pads & Lotus Flowers on pond surface
+  // Floating Lily Pads & Lotus Flowers on pond surface (animated gently in updatePondWater)
   const lilyCoords: Array<[number, number, number, boolean]> = [
     [8.6, -38.8, 0.45, true],
     [9.4, -39.5, 0.35, false],
@@ -272,21 +476,30 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
   lotusGeo.rotateX(Math.PI);
   const lotusMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.4 });
   const lotuses = new THREE.InstancedMesh(lotusGeo, lotusMat, flowerCount);
-  let fIdx = 0;
-  lilyCoords.forEach(([lx, lz, lr, hasFlower], i) => {
-    dummy.position.set(lx, -0.125, lz);
-    dummy.rotation.set(0, i * 1.7, 0);
-    dummy.scale.set(lr, 1, lr);
-    dummy.updateMatrix();
-    pads.setMatrixAt(i, dummy.matrix);
-    if (hasFlower) {
-      dummy.position.set(lx, -0.04, lz);
-      dummy.rotation.set(0, i * 0.8, 0);
-      dummy.scale.set(1, 1, 1);
+  const updateLilyPads = (tSec: number) => {
+    let fi = 0;
+    for (let i = 0; i < lilyCoords.length; i++) {
+      const [lx, lz, lr, hasFlower] = lilyCoords[i];
+      const wy = getPondWaveHeightAt(lx, lz, tSec);
+      const tiltX = Math.sin(tSec * 2.2 + i) * 0.04;
+      const tiltZ = Math.cos(tSec * 1.9 + i) * 0.04;
+      dummy.position.set(lx, wy + 0.015, lz);
+      dummy.rotation.set(tiltX, i * 1.7, tiltZ);
+      dummy.scale.set(lr, 1, lr);
       dummy.updateMatrix();
-      lotuses.setMatrixAt(fIdx++, dummy.matrix);
+      pads.setMatrixAt(i, dummy.matrix);
+      if (hasFlower) {
+        dummy.position.set(lx, wy + 0.095, lz);
+        dummy.rotation.set(tiltX, i * 0.8, tiltZ);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        lotuses.setMatrixAt(fi++, dummy.matrix);
+      }
     }
-  });
+    pads.instanceMatrix.needsUpdate = true;
+    lotuses.instanceMatrix.needsUpdate = true;
+  };
+  updateLilyPads(0);
   pads.computeBoundingSphere();
   lotuses.computeBoundingSphere();
   detailTarget.add(pads, lotuses);
@@ -349,5 +562,18 @@ export function buildTerrain(scene: THREE.Scene, maxAniso: number, cache?: Rende
   caps.computeBoundingSphere();
   structTarget.add(posts, rails, caps);
 
-  return { waterTex, waterNormalTex };
+  return {
+    waterTex,
+    waterNormalTex,
+    updatePondWater(elapsedSec: number) {
+      pondTimeUniform.value = elapsedSec;
+      if (pads.visible) {
+        updateLilyPads(elapsedSec);
+      }
+    },
+    addPondRipple(x: number, z: number, strength: number, elapsedSec: number) {
+      pondRipples[pondRippleCursor].set(x, z, elapsedSec, Math.min(1.6, Math.max(0.3, strength)));
+      pondRippleCursor = (pondRippleCursor + 1) % pondRipples.length;
+    },
+  };
 }

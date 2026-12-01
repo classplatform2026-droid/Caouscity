@@ -4,6 +4,7 @@ export * from './cityFeaturesData.ts';
 export * from './ridesData.ts';
 export * from './rapidsData.ts';
 export * from './kartTrackData.ts';
+export * from './kartObstacles.ts';
 import type { ParkStateSnapshot } from './parkData.ts';
 import type { CityFeaturesStateSnapshot } from './cityFeaturesData.ts';
 import type { RidesStateSnapshot } from './ridesData.ts';
@@ -291,11 +292,17 @@ export interface PlayerDelta {
 
 export interface RoomDeltaPayload {
   serverTime: number;
+  keyframe?: boolean;
   phase?: MatchPhase;
   hostId?: string;
+  settings?: RoomSettings;
   countdownRemaining?: number;
   timeRemaining?: number;
   teamScores?: [number, number];
+  winnerId?: string;
+  winnerTeam?: 0 | 1;
+  addedPlayers?: PlayerSnapshot[];
+  removedPlayerIds?: string[];
   players?: PlayerDelta[];
   doors?: Record<string, boolean>;
   park?: ParkStateSnapshot;

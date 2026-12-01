@@ -1,4 +1,13 @@
 import type { BoxCollider } from './chaosCityData.ts';
+import {
+  KartHazardKind,
+  KartObstaclesSnapshot,
+  ObstacleSupportQuery,
+  createInitialKartObstacles,
+  isTrackSampleInGap,
+  queryObstacleSupportY,
+  resolveKartDynamicObstacles,
+} from './kartObstacles.ts';
 
 export interface KartColorPreset {
   id: string;
@@ -145,6 +154,7 @@ export interface RaceStateSnapshot {
   finishedGraceEndsAt: number;
   karts: KartStateSnapshot[];
   standings: RacePlayerProgress[];
+  obstacles?: KartObstaclesSnapshot;
 }
 
 // Carefully engineered closed circuit east of Chaos City (x >= 90, keeping |x|<=58.5 completely clear):
@@ -597,6 +607,7 @@ export function createInitialRaceState(totalLaps = 3): RaceStateSnapshot {
     finishedGraceEndsAt: 0,
     karts: getParkedKartsInitial(),
     standings: [],
+    obstacles: createInitialKartObstacles(),
   };
 }
 
@@ -744,7 +755,8 @@ export function getCircuitTerrainBlend(x: number, z: number): {
     return { nearTrack: false, nearBridge: false, isTunnel: false, trackY: 0, safeClearY: 0, dist };
   }
   const bankDrop = Math.abs(bestSample.ry) * (KART_BARRIER_HALF_WIDTH + 1.8);
-  const safeClearY = bestSample.y - bankDrop - 0.65;
+  const inGapPit = dist < 11.5 && isTrackSampleInGap(bestSample.idx);
+  const safeClearY = bestSample.y - bankDrop - (inGapPit ? 4.2 : 0.65);
   return {
     nearTrack: true,
     nearBridge: bestSample.isBridge,
@@ -786,6 +798,15 @@ export interface KartPhysicsBody {
   onKerb?: boolean;
   braking?: boolean;
   accelPitch?: number;
+  vy?: number;
+  airborne?: boolean;
+  justLaunched?: boolean;
+  justLanded?: boolean;
+  onWaterSlick?: boolean;
+  hitHazard?: KartHazardKind | null;
+  hazardSlowUntil?: number;
+  spinVel?: number;
+  activePlatformId?: string | null;
 }
 
 // Tuned so 2,300m lap takes ~2:05 - 3:30 depending on skill (avg 13-19 m/s, max base ~25 m/s, boost ~32.5 m/s)
@@ -959,15 +980,53 @@ export function clampKartToCircuit(
     : postQ;
 }
 
+const _obsSupOut: ObstacleSupportQuery = {
+  supportY: 0,
+  inGap: false,
+  launchSlope: 0,
+  carryVx: 0,
+  carryVz: 0,
+  activePlatformId: null,
+  onWaterSlick: false,
+  triggeredPlateId: null,
+};
+
 function stepKartPhysicsSubstep(
   body: KartPhysicsBody,
   input: KartInput,
   dt: number,
-  nowMs: number
+  nowMs: number,
+  obstacles?: KartObstaclesSnapshot,
+  worldTimeSec?: number
 ): void {
+  const simTimeSec = obstacles ? (worldTimeSec ?? nowMs / 1000) - obstacles.epochSec : nowMs / 1000;
   const q = queryTrackSurface(body.x, body.y, body.z, body.lastSampleIdx);
   body.lastSampleIdx = q.sample.idx;
 
+  const preSup = queryObstacleSupportY(
+    body.x,
+    body.y,
+    body.z,
+    q.sample,
+    q.lateralOffset,
+    q.groundY,
+    simTimeSec,
+    obstacles,
+    TRACK_SAMPLES,
+    _obsSupOut
+  );
+  body.onWaterSlick = preSup.onWaterSlick;
+  body.activePlatformId = preSup.activePlatformId;
+
+  // Apply temporary spin wobble from hazard impacts
+  if (body.spinVel && Math.abs(body.spinVel) > 0.01) {
+    body.yaw += body.spinVel * dt;
+    body.spinVel *= Math.exp(-5.8 * dt);
+  } else {
+    body.spinVel = 0;
+  }
+
+  const isAirborne = Boolean(body.airborne);
   const forwardX = -Math.sin(body.yaw);
   const forwardZ = -Math.cos(body.yaw);
   const rightX = Math.cos(body.yaw);
@@ -980,6 +1039,7 @@ function stepKartPhysicsSubstep(
   const wasDrifting = body.drifting;
   let driftCharge = body.driftCharge ?? 0;
   const canKeepDrift =
+    !isAirborne &&
     input.handbrake &&
     Math.abs(forwardVel) > 5.5 &&
     (wasDrifting || Math.abs(input.steer) > 0.14);
@@ -990,7 +1050,7 @@ function stepKartPhysicsSubstep(
     driftCharge = Math.min(1.6, driftCharge + dt * (0.78 + Math.abs(input.steer) * 0.45));
     body.boostFuel = Math.min(100, body.boostFuel + 26 * dt);
   } else {
-    if (wasDrifting && driftCharge >= 0.65 && forwardVel > 6.0) {
+    if (wasDrifting && driftCharge >= 0.65 && forwardVel > 6.0 && !isAirborne) {
       const mtDuration = driftCharge >= 1.25 ? 1150 : 780;
       body.padBoostUntil = Math.max(body.padBoostUntil, nowMs + mtDuration);
       forwardVel = Math.min(KART_BOOST_SPEED, Math.max(forwardVel, 20) + 4.2);
@@ -1019,7 +1079,7 @@ function stepKartPhysicsSubstep(
   const absSpeed = Math.abs(forwardVel);
   const speedRatio = clamp(absSpeed / KART_MAX_SPEED, 0, 1);
   const dirSign = forwardVel >= -0.4 ? 1 : -1;
-  const baseTurn = (2.32 - speedRatio * 0.66) * (isDrifting ? 1.24 : 1.0);
+  const baseTurn = (2.32 - speedRatio * 0.66) * (isDrifting ? 1.24 : 1.0) * (isAirborne ? 0.34 : 1.0);
   const lowSpeedCurve = clamp(absSpeed / 2.4, 0, 1);
   const turnAmount = body.steer * baseTurn * lowSpeedCurve * dirSign;
   body.yaw -= turnAmount * dt;
@@ -1030,50 +1090,64 @@ function stepKartPhysicsSubstep(
   let nRightX = Math.cos(body.yaw);
   let nRightZ = -Math.sin(body.yaw);
 
-  // Longitudinal acceleration / braking / rolling drag
+  // Longitudinal acceleration / braking / rolling drag (reduced on slippery water zones or hazard shock)
   const prevForwardVel = forwardVel;
-  const topSpeed = isBoosting ? KART_BOOST_SPEED : KART_MAX_SPEED;
-  if (input.throttle > 0.05) {
-    const torqueCurve = 1.18 - speedRatio * 0.28;
-    const accel = (isBoosting ? 26.5 : 17.0 * torqueCurve) * input.throttle;
-    if (forwardVel < topSpeed) {
-      forwardVel = Math.min(topSpeed, forwardVel + accel * dt);
+  const hazardSlowed = (body.hazardSlowUntil ?? 0) > nowMs;
+  const topSpeed = hazardSlowed
+    ? KART_MAX_SPEED * 0.52
+    : isBoosting
+      ? KART_BOOST_SPEED
+      : preSup.onWaterSlick
+        ? KART_MAX_SPEED * 0.86
+        : KART_MAX_SPEED;
+  if (!isAirborne) {
+    if (input.throttle > 0.05) {
+      const torqueCurve = 1.18 - speedRatio * 0.28;
+      const slickGrip = preSup.onWaterSlick ? 0.68 : 1.0;
+      const accel = (isBoosting ? 26.5 : 17.0 * torqueCurve * slickGrip) * input.throttle;
+      if (forwardVel < topSpeed) {
+        forwardVel = Math.min(topSpeed, forwardVel + accel * dt);
+      }
     }
-  }
-  if (input.brake > 0.05) {
-    if (forwardVel > 0.6) {
-      forwardVel = Math.max(0, forwardVel - 28.0 * input.brake * dt);
-    } else {
-      forwardVel = Math.max(KART_REVERSE_MAX, forwardVel - 13.0 * input.brake * dt);
+    if (input.brake > 0.05) {
+      const slickBrake = preSup.onWaterSlick ? 0.58 : 1.0;
+      if (forwardVel > 0.6) {
+        forwardVel = Math.max(0, forwardVel - 28.0 * slickBrake * input.brake * dt);
+      } else {
+        forwardVel = Math.max(KART_REVERSE_MAX, forwardVel - 13.0 * input.brake * dt);
+      }
     }
-  }
-  if (input.handbrake && !isDrifting) {
-    forwardVel *= Math.max(0, 1 - 4.2 * dt);
-  }
+    if (input.handbrake && !isDrifting) {
+      forwardVel *= Math.max(0, 1 - 4.2 * dt);
+    }
 
-  // Slope gravity contribution along kart forward vector
-  const slopeDot = nForwardX * q.sample.tx + nForwardZ * q.sample.tz;
-  const slopeGrade = q.sample.ty * slopeDot;
-  forwardVel -= slopeGrade * 11.0 * dt;
+    // Slope gravity contribution along kart forward vector
+    const slopeDot = nForwardX * q.sample.tx + nForwardZ * q.sample.tz;
+    const slopeGrade = q.sample.ty * slopeDot;
+    forwardVel -= slopeGrade * 11.0 * dt;
 
-  // Natural aerodynamic + tire rolling drag
-  const drag = input.throttle > 0.05 ? 0.2 : 0.92;
-  forwardVel *= Math.max(0, 1 - drag * dt);
-  if (forwardVel > topSpeed) {
+    // Natural aerodynamic + tire rolling drag
+    const drag = input.throttle > 0.05 ? 0.2 : 0.92;
+    forwardVel *= Math.max(0, 1 - drag * dt);
+  } else {
+    // Minimal air drag while airborne
+    forwardVel *= Math.max(0, 1 - 0.14 * dt);
+  }
+  if (forwardVel > topSpeed && !isAirborne) {
     forwardVel += (topSpeed - forwardVel) * Math.min(1, dt * 3.0);
   }
 
-  // Lateral tire grip (planted crisp cornering normally, predictable slide during drift)
-  const lateralGrip = isDrifting ? 3.1 : 11.8;
+  // Lateral tire grip (water zones severely reduce tire grip & boost drift slide!)
+  const lateralGrip = isAirborne ? 0.45 : preSup.onWaterSlick ? 1.85 : isDrifting ? 3.1 : 11.8;
   lateralVel *= Math.max(0, 1 - lateralGrip * dt);
 
   body.vx = nForwardX * forwardVel + nRightX * lateralVel;
   body.vz = nForwardZ * forwardVel + nRightZ * lateralVel;
   body.speed = forwardVel;
 
-  // Integrate position
-  body.x += body.vx * dt;
-  body.z += body.vz * dt;
+  // Integrate horizontal position + moving platform carry
+  body.x += (body.vx + preSup.carryVx) * dt;
+  body.z += (body.vz + preSup.carryVz) * dt;
 
   // Check boost pads
   for (let i = 0; i < TRACK_BOOST_PADS.length; i++) {
@@ -1087,23 +1161,98 @@ function stepKartPhysicsSubstep(
     }
   }
 
+  // Resolve dynamic moving obstacles (Pendulums, Rotators, Barrels, Rocks, Lasers, Crushers, Fire)
+  const midQ = queryTrackSurface(body.x, body.y, body.z, body.lastSampleIdx);
+  if (!midQ.inPaddock) {
+    resolveKartDynamicObstacles(
+      body,
+      TRACK_SAMPLES,
+      midQ.sample.s,
+      midQ.lateralOffset,
+      midQ.groundY,
+      simTimeSec,
+      nowMs,
+      KART_RADIUS
+    );
+  }
+
   // Solid static obstacles + track/paddock barrier wall-gliding
   const finalQ = clampKartToCircuit(body, dt, true);
   body.lastSampleIdx = finalQ.sample.idx;
   nForwardX = -Math.sin(body.yaw);
   nForwardZ = -Math.cos(body.yaw);
+  forwardVel = body.vx * nForwardX + body.vz * nForwardZ;
+  body.speed = forwardVel;
+
+  const postSup = queryObstacleSupportY(
+    body.x,
+    body.y,
+    body.z,
+    finalQ.sample,
+    finalQ.lateralOffset,
+    finalQ.groundY,
+    simTimeSec,
+    obstacles,
+    TRACK_SAMPLES,
+    _obsSupOut
+  );
+
   const onKerbNow =
+    !isAirborne &&
     !finalQ.inPaddock &&
     finalQ.distFromCenter > KART_TRACK_HALF_WIDTH - 0.12 &&
     finalQ.distFromCenter < KART_BARRIER_HALF_WIDTH - 0.35;
   if (onKerbNow) body.onKerb = true;
 
   const kerbBump = onKerbNow && absSpeed > 8 ? Math.sin(nowMs * 0.055) * 0.01 : 0;
-  const targetY = finalQ.groundY + 0.02 + Math.max(0, kerbBump);
-  body.y += (targetY - body.y) * Math.min(1, dt * 24);
-  if (body.y < finalQ.groundY + 0.015) {
-    body.y = finalQ.groundY + 0.015;
+  const targetY = postSup.supportY + 0.02 + Math.max(0, kerbBump);
+  const KART_GRAVITY = 24.0;
+  let vy = body.vy ?? 0;
+
+  if (!body.airborne) {
+    // Check if launching off a ramp lip / elevated bridge / collapsing pit edge
+    if (body.y > targetY + 0.34 && (preSup.launchSlope > 0.05 || postSup.inGap)) {
+      const rampKick = preSup.launchSlope > 0.05 ? Math.max(0, forwardVel) * preSup.launchSlope + 2.4 : 0;
+      vy = Math.max(vy, rampKick);
+      body.airborne = true;
+      if (vy > 3.0) {
+        body.justLaunched = true;
+      }
+    } else {
+      body.y += (targetY - body.y) * Math.min(1, dt * 24);
+      if (body.y < targetY - 0.01) {
+        body.y = targetY - 0.005;
+      }
+      vy = Math.max(0, forwardVel) * postSup.launchSlope;
+    }
   }
+
+  if (body.airborne) {
+    vy -= KART_GRAVITY * dt;
+    body.y += vy * dt;
+    if (body.y <= targetY) {
+      if (postSup.inGap) {
+        // Emergency rescue bounce pad below chasm gap: launch cleanly forward back onto landing track!
+        body.y = targetY + 0.15;
+        vy = 16.0;
+        const rescueSpeed = Math.max(Math.abs(forwardVel), 16.5);
+        body.yaw = finalQ.sample.yaw;
+        body.vx = finalQ.sample.tx * rescueSpeed - finalQ.lateralOffset * finalQ.sample.rx * 0.65;
+        body.vz = finalQ.sample.tz * rescueSpeed - finalQ.lateralOffset * finalQ.sample.rz * 0.65;
+        body.speed = rescueSpeed;
+        body.hitHazard = 'gap_rescue';
+      } else {
+        body.y = targetY;
+        if (vy < -4.0) {
+          body.accelPitch = clamp(vy * 0.008, -0.09, 0);
+          body.justLanded = true;
+        }
+        vy = 0;
+        body.airborne = false;
+      }
+    }
+  }
+  body.vy = vy;
 
   const longAccel = clamp((forwardVel - prevForwardVel) / Math.max(0.005, dt), -28, 28);
   const targetSquat = clamp(longAccel * 0.0015, -0.044, 0.036);
@@ -1111,9 +1260,10 @@ function stepKartPhysicsSubstep(
 
   const finalSlopeDot = nForwardX * finalQ.sample.tx + nForwardZ * finalQ.sample.tz;
   const slopePitch = Math.atan2(finalQ.sample.ty, Math.hypot(finalQ.sample.tx, finalQ.sample.tz)) * finalSlopeDot;
-  const targetPitch = slopePitch + (body.accelPitch ?? 0);
+  const airPitch = body.airborne ? Math.atan2(vy, Math.max(6, absSpeed)) * 0.45 : 0;
+  const targetPitch = body.airborne ? airPitch : slopePitch + postSup.launchSlope * 0.75 + (body.accelPitch ?? 0);
   const driftRoll = isDrifting ? -body.steer * 0.08 : -body.steer * 0.035 * speedRatio;
-  const targetRoll = (finalQ.inPaddock ? 0 : finalQ.sample.bankRad) + driftRoll;
+  const targetRoll = (finalQ.inPaddock || body.airborne ? 0 : finalQ.sample.bankRad) + driftRoll;
   body.pitch += (targetPitch - body.pitch) * Math.min(1, dt * 14);
   body.roll += (targetRoll - body.roll) * Math.min(1, dt * 14);
 
@@ -1130,11 +1280,16 @@ export function stepKartPhysics(
   input: KartInput,
   dt: number,
   nowMs: number,
-  allowMove: boolean
+  allowMove: boolean,
+  obstacles?: KartObstaclesSnapshot,
+  worldTimeSec?: number
 ): void {
   body.hitWall = false;
   body.hitBoostPad = false;
   body.onKerb = false;
+  body.justLaunched = false;
+  body.justLanded = false;
+  body.hitHazard = null;
   body.braking = input.brake > 0.1 || (input.handbrake && body.speed > 1.5 && !body.drifting);
 
   if (!allowMove) {
@@ -1142,6 +1297,8 @@ export function stepKartPhysics(
     body.lastSampleIdx = q.sample.idx;
     body.vx = 0;
     body.vz = 0;
+    body.vy = 0;
+    body.airborne = false;
     body.speed = 0;
     body.drifting = false;
     body.boosting = false;
@@ -1154,7 +1311,7 @@ export function stepKartPhysics(
   const subSteps = Math.max(1, Math.min(4, Math.ceil(dt / 0.014)));
   const subDt = dt / subSteps;
   for (let s = 0; s < subSteps; s++) {
-    stepKartPhysicsSubstep(body, input, subDt, nowMs);
+    stepKartPhysicsSubstep(body, input, subDt, nowMs, obstacles, worldTimeSec);
   }
 }
 

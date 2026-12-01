@@ -691,12 +691,16 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ open, onClose })
 interface SettingsModalProps {
   open: boolean;
   quality: GraphicsQuality;
+  autoScale: boolean;
+  perfOpen: boolean;
   sensitivity: number;
   muted: boolean;
   musicEnabled: boolean;
   touchMode: TouchModeSetting;
   hudPrefs: HudPreferences;
   onChangeQuality: (q: GraphicsQuality) => void;
+  onToggleAutoScale: () => void;
+  onTogglePerf: () => void;
   onChangeSensitivity: (s: number) => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
@@ -708,12 +712,16 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   quality,
+  autoScale,
+  perfOpen,
   sensitivity,
   muted,
   musicEnabled,
   touchMode,
   hudPrefs,
   onChangeQuality,
+  onToggleAutoScale,
+  onTogglePerf,
   onChangeSensitivity,
   onToggleMute,
   onToggleMusic,
@@ -739,13 +747,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="space-y-4 text-sm">
           <div>
             <div className="text-xs font-bold text-slate-300 mb-1.5">Graphics Quality</div>
-            <div className="grid grid-cols-3 gap-2">
-              {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+            <div className="grid grid-cols-4 gap-2">
+              {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
                 <button
                   key={q}
                   type="button"
                   onClick={() => onChangeQuality(q)}
-                  className={`h-10 rounded-xl font-bold capitalize border ${
+                  className={`h-10 rounded-xl font-bold capitalize border text-xs ${
                     quality === q
                       ? 'bg-amber-400 border-white text-slate-950'
                       : 'bg-slate-950 border-white/15 text-slate-200'
@@ -755,6 +763,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-xs font-bold text-slate-300">Adaptive Auto-Scale</div>
+              <div className="text-[11px] text-slate-400">Auto-tunes resolution & detail for smooth FPS</div>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleAutoScale}
+              className={`h-9 px-3 rounded-xl font-bold text-xs shrink-0 ${
+                autoScale ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {autoScale ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-300">Performance Monitor (F3)</span>
+            <button
+              type="button"
+              onClick={onTogglePerf}
+              className={`h-9 px-3 rounded-xl font-bold text-xs ${
+                perfOpen ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {perfOpen ? 'Visible' : 'Hidden'}
+            </button>
           </div>
 
           <div>

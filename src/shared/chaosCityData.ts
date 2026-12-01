@@ -1,3 +1,5 @@
+import { getPondBedHeightAt } from './waterPhysics.ts';
+
 export type DistrictId =
   | 'square'
   | 'residential'
@@ -153,9 +155,9 @@ export function getTerrainHeightAt(x: number, z: number): number {
       if (elev > maxH) maxH = elev;
     }
   }
-  // City Park pond depression (x: 6..20, z: -42..-28)
+  // City Park pond depression (x: 6.5..19.5, z: -41.5..-28.5)
   if (x >= 6.5 && x <= 19.5 && z >= -41.5 && z <= -28.5) {
-    return -0.38;
+    return getPondBedHeightAt(x, z);
   }
   return maxH;
 }
@@ -434,7 +436,7 @@ export const TRAPS: TrapDef[] = [
   { id: 'trap-peel-2', kind: 'banana_peel', x: -10, y: 0.14, z: 6, radius: 1.2 },
   { id: 'trap-bumper-1', kind: 'bumper', x: 0, y: 0.12, z: -11, radius: 1.4 },
   { id: 'trap-bumper-2', kind: 'bumper', x: 0, y: 0.12, z: 11, radius: 1.4 },
-  { id: 'trap-geyser', kind: 'geyser', x: 10, y: -0.35, z: -31, radius: 1.6 },
+  { id: 'trap-geyser', kind: 'geyser', x: 10, y: -0.85, z: -31, radius: 1.6 },
 ];
 
 export const WEAPON_CRATES: WeaponCrateDef[] = [

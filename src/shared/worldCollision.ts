@@ -1359,3 +1359,66 @@ export function checkSegmentHitsWorld(
   return NO_SEG_HIT;
 }
 
+/**
+ * Swept Continuous Collision Detection (CCD) along segment (x0,y0,z0) -> (x1,y1,z1)
+ * against a vertical player/dummy capsule/cylinder centered at (px, py..py+height, pz).
+ */
+export function segmentIntersectsCapsule(
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  px: number,
+  py: number,
+  pz: number,
+  radius: number,
+  height: number,
+  projRadius = 0.3
+): SegmentHitResult {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dz = z1 - z0;
+  const R = radius + projRadius;
+  const rx = x0 - px;
+  const rz = z0 - pz;
+  const a = dx * dx + dz * dz;
+  const c = rx * rx + rz * rz - R * R;
+  const minY = py - 0.1;
+  const maxY = py + height + 0.2;
+
+  if (a < 1e-8) {
+    if (c > 0) return NO_SEG_HIT;
+    const segMinY = Math.min(y0, y1);
+    const segMaxY = Math.max(y0, y1);
+    if (segMaxY < minY || segMinY > maxY) return NO_SEG_HIT;
+    return { hit: true, t: 0, x: x0, y: Math.max(minY, Math.min(maxY, y0)), z: z0 };
+  }
+
+  const b = 2 * (rx * dx + rz * dz);
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return NO_SEG_HIT;
+  const sqrtD = Math.sqrt(disc);
+  let t0 = (-b - sqrtD) / (2 * a);
+  let t1 = (-b + sqrtD) / (2 * a);
+  if (t1 < 0 || t0 > 1) return NO_SEG_HIT;
+  t0 = Math.max(0, t0);
+  t1 = Math.min(1, t1);
+
+  const hy0 = y0 + dy * t0;
+  const hy1 = y0 + dy * t1;
+  if ((hy0 < minY && hy1 < minY) || (hy0 > maxY && hy1 > maxY)) {
+    return NO_SEG_HIT;
+  }
+  const hitT = hy0 >= minY && hy0 <= maxY ? t0 : Math.max(t0, Math.min(t1, (minY - y0) / (dy || 1)));
+  return {
+    hit: true,
+    t: hitT,
+    x: x0 + dx * hitT,
+    y: y0 + dy * hitT,
+    z: z0 + dz * hitT,
+  };
+}
+
+

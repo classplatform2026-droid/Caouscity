@@ -1,3 +1,6 @@
+import { getTerrainHeightAt } from './chaosCityData.ts';
+import { createEmptyWaterQuery, queryWaterAt } from './waterPhysics.ts';
+
 export type ParkSeatKind = 'swing' | 'seesaw' | 'bench' | 'picnic';
 
 export interface ParkSeatDef {
@@ -340,10 +343,12 @@ export interface ParkActorInput {
 export interface ParkStepEvents {
   scored: boolean;
   bounced: boolean;
+  splashed?: { x: number; y: number; z: number; body: 'pond' | 'fountain' | 'rapids' };
   binKnockedIds: string[];
 }
 
 const BALL_RADIUS = 0.24;
+const _ballWaterQuery = createEmptyWaterQuery();
 
 function findActorById(actors: ParkActorInput[], id: string): ParkActorInput | null {
   for (let i = 0; i < actors.length; i++) {
@@ -467,13 +472,46 @@ export function stepParkSimulation(
 
     if (!b.sleeping) {
       const prevY = b.y;
+      const worldTimeSec = nowMs * 0.001;
+      const onBridgeXZ = b.x >= 5.7 && b.x <= 20.3 && b.z >= -36.5 && b.z <= -33.5;
+      const groundH = onBridgeXZ && b.y >= 0.22 ? 0.30 : getTerrainHeightAt(b.x, b.z);
+      const minFloorY = groundH + BALL_RADIUS;
+
       b.vy -= 21.0 * dt;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.z += b.vz * dt;
 
-      if (b.y < BALL_RADIUS) {
-        b.y = BALL_RADIUS;
+      const water = queryWaterAt(
+        b.x,
+        b.y - BALL_RADIUS,
+        b.z,
+        worldTimeSec,
+        nowMs < state.fountainBurstUntil,
+        _ballWaterQuery
+      );
+
+      if (water.inWater && !(onBridgeXZ && b.y >= 0.15)) {
+        // Trigger splash when ball crosses downward into water surface
+        if (prevY - BALL_RADIUS >= water.surfaceY - 0.03 && b.vy < -1.8 && water.body) {
+          events.splashed = { x: b.x, y: water.surfaceY, z: b.z, body: water.body };
+        }
+        // Buoyancy + hydrodynamic drag (sphere floats partially submerged & bobs on waves)
+        const subRatio = Math.min(2.2, water.submergedDepth / (BALL_RADIUS * 1.15));
+        b.vy += 21.0 * subRatio * dt;
+        b.vy *= Math.exp(-6.2 * dt);
+        const hDrag = Math.exp(-2.8 * dt);
+        b.vx *= hDrag;
+        b.vz *= hDrag;
+        b.vx += (water.flowVx - b.vx) * Math.min(1, 0.85 * dt);
+        b.vz += (water.flowVz - b.vz) * Math.min(1, 0.85 * dt);
+
+        if (b.y < minFloorY) {
+          b.y = minFloorY;
+          if (b.vy < 0) b.vy = Math.abs(b.vy) * 0.4;
+        }
+      } else if (b.y < minFloorY) {
+        b.y = minFloorY;
         if (Math.abs(b.vy) > 2.2) {
           events.bounced = true;
         }
@@ -543,7 +581,8 @@ export function stepParkSimulation(
       }
 
       if (
-        b.y <= BALL_RADIUS + 0.005 &&
+        !water.inWater &&
+        b.y <= minFloorY + 0.005 &&
         b.vy === 0 &&
         Math.abs(b.vx) < 0.04 &&
         Math.abs(b.vz) < 0.04

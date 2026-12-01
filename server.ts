@@ -53,9 +53,11 @@ import {
   TRACK_CHECKPOINTS,
   TRACK_SAMPLES,
   clampKartToCircuit,
+  createInitialKartObstacles,
   createInitialRaceState,
   queryTrackSurface,
   resolveKartPairCollision,
+  stepKartObstaclesSimulation,
 } from './src/shared/gameConfig.ts';
 import type {
   ArcadeGameId,
@@ -63,15 +65,21 @@ import type {
   GameMode,
   MatchPhase,
   ParkStateSnapshot,
+  PlayerDelta,
   PlayerSnapshot,
   RacePlayerProgress,
   RaceStateSnapshot,
   RidesStateSnapshot,
+  RoomDeltaPayload,
   RoomSettings,
   RoomStatePayload,
   WeaponId,
 } from './src/shared/gameConfig.ts';
-import { checkWorldHitPoint, resolveStaticOverlap } from './src/shared/worldCollision.ts';
+import {
+  checkSegmentHitsWorld,
+  resolveStaticOverlap,
+  segmentIntersectsCapsule,
+} from './src/shared/worldCollision.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -108,6 +116,23 @@ interface ServerProjectile {
   expiresAt: number;
 }
 
+interface RoomNetCache {
+  phase: MatchPhase;
+  hostId: string;
+  settingsJson: string;
+  countdownRemaining: number;
+  timeRemaining: number;
+  teamScores: [number, number];
+  winnerId?: string;
+  winnerTeam?: 0 | 1;
+  players: Map<string, PlayerSnapshot>;
+  doorsJson: string;
+  parkJson: string;
+  cityJson: string;
+  ridesJson: string;
+  raceJson: string;
+}
+
 interface ServerRoom {
   code: string;
   isPublic: boolean;
@@ -130,11 +155,77 @@ interface ServerRoom {
   winnerTeam?: 0 | 1;
   lastTickAt: number;
   autoStartTriggered: boolean;
+  tickCount: number;
+  dirty: boolean;
+  netCache: RoomNetCache | null;
 }
 
 const rooms = new Map<string, ServerRoom>();
 const socketToPlayer = new Map<string, { roomCode: string; playerId: string }>();
 const coasterHitCooldowns = new Map<string, number>();
+
+const qPos = (n: number) => Math.round(n * 100) / 100;
+const qVel = (n: number) => Math.round(n * 20) / 20;
+const qAng = (n: number) => Math.round(n * 1000) / 1000;
+
+function snapshotPlayerQuantized(p: ServerPlayer): PlayerSnapshot {
+  return {
+    id: p.id,
+    name: p.name,
+    color: p.color,
+    team: p.team,
+    ready: p.ready,
+    connected: p.connected,
+    alive: p.alive,
+    health: p.health,
+    maxHealth: p.maxHealth,
+    x: qPos(p.x),
+    y: qPos(p.y),
+    z: qPos(p.z),
+    yaw: qAng(p.yaw),
+    pitch: qAng(p.pitch),
+    vx: qVel(p.vx),
+    vy: qVel(p.vy),
+    vz: qVel(p.vz),
+    weapon: p.weapon,
+    unlockedWeapons: [...p.unlockedWeapons],
+    ammo: { ...p.ammo },
+    kills: p.kills,
+    deaths: p.deaths,
+    stuckPlungers: p.stuckPlungers,
+    soakedUntil: p.soakedUntil,
+    respawnAt: p.respawnAt,
+    coins: p.coins,
+    kartColorId: p.kartColorId,
+  };
+}
+
+function buildNetCacheFromRoom(room: ServerRoom): RoomNetCache {
+  const players = new Map<string, PlayerSnapshot>();
+  for (const p of room.players.values()) {
+    players.set(p.id, snapshotPlayerQuantized(p));
+  }
+  return {
+    phase: room.phase,
+    hostId: room.hostId,
+    settingsJson: JSON.stringify(room.settings),
+    countdownRemaining: Math.round(room.countdownRemaining * 10) / 10,
+    timeRemaining: Math.ceil(room.timeRemaining),
+    teamScores: [room.teamScores[0], room.teamScores[1]],
+    winnerId: room.winnerId,
+    winnerTeam: room.winnerTeam,
+    players,
+    doorsJson: JSON.stringify(room.doors),
+    parkJson: JSON.stringify(room.park),
+    cityJson: JSON.stringify(room.city),
+    ridesJson: JSON.stringify(room.rides),
+    raceJson: JSON.stringify(room.race),
+  };
+}
+
+function markRoomDirty(room: ServerRoom) {
+  room.dirty = true;
+}
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -325,6 +416,7 @@ function releasePlayerParkClaims(room: ServerRoom, player: ServerPlayer) {
   for (const item of room.city.shopItems) {
     if (item.holderId === player.id) {
       item.holderId = null;
+      item.sleeping = false;
       item.x = player.x;
       item.y = Math.max(0.25, player.y + 0.5);
       item.z = player.z;
@@ -334,6 +426,7 @@ function releasePlayerParkClaims(room: ServerRoom, player: ServerPlayer) {
   for (const board of room.city.skateboards) {
     if (board.riderId === player.id) {
       board.riderId = null;
+      board.sleeping = false;
       board.trickPitch = 0;
       board.trickRoll = 0;
       board.vx = 0;
@@ -386,16 +479,6 @@ function releasePlayerParkClaims(room: ServerRoom, player: ServerPlayer) {
       k.boosting = false;
     }
   }
-}
-
-function checkPointHitsWorld(
-  px: number,
-  py: number,
-  pz: number,
-  timeSec: number,
-  doors: Record<string, boolean>
-): boolean {
-  return checkWorldHitPoint(px, py, pz, timeSec, buildDoorClosedMask(doors));
 }
 
 async function startServer() {
@@ -514,6 +597,196 @@ async function startServer() {
     room.race.standings = standings;
   }
 
+  function emitFullRoomState(room: ServerRoom): RoomStatePayload {
+    const state = serializeRoom(room);
+    room.netCache = buildNetCacheFromRoom(room);
+    room.dirty = false;
+    io.to(room.code).emit('room:state', state);
+    return state;
+  }
+
+  function emitRoomTickUpdate(room: ServerRoom, now: number) {
+    room.tickCount += 1;
+    const cache = room.netCache;
+
+    // In lobby or results, skip idle frames unless dirty or 5s keyframe
+    if (room.phase === 'lobby' || room.phase === 'results') {
+      if (!room.dirty && cache && cache.phase === room.phase && room.tickCount % 100 !== 0) {
+        return;
+      }
+      emitFullRoomState(room);
+      return;
+    }
+
+    // Periodic 2s keyframe (40 ticks @ 20Hz) or phase change ensures guaranteed drift recovery
+    if (!cache || cache.phase !== room.phase || room.tickCount % 40 === 0) {
+      emitFullRoomState(room);
+      return;
+    }
+
+    const delta: RoomDeltaPayload = { serverTime: now };
+    let hasChanges = false;
+
+    if (room.hostId !== cache.hostId) {
+      delta.hostId = room.hostId;
+      cache.hostId = room.hostId;
+      hasChanges = true;
+    }
+    const settingsJson = JSON.stringify(room.settings);
+    if (settingsJson !== cache.settingsJson) {
+      delta.settings = room.settings;
+      cache.settingsJson = settingsJson;
+      hasChanges = true;
+    }
+    const cd = Math.round(room.countdownRemaining * 10) / 10;
+    if (cd !== cache.countdownRemaining) {
+      delta.countdownRemaining = cd;
+      cache.countdownRemaining = cd;
+      hasChanges = true;
+    }
+    const tr = Math.ceil(room.timeRemaining);
+    if (tr !== cache.timeRemaining) {
+      delta.timeRemaining = tr;
+      cache.timeRemaining = tr;
+      hasChanges = true;
+    }
+    if (room.teamScores[0] !== cache.teamScores[0] || room.teamScores[1] !== cache.teamScores[1]) {
+      delta.teamScores = [room.teamScores[0], room.teamScores[1]];
+      cache.teamScores = [room.teamScores[0], room.teamScores[1]];
+      hasChanges = true;
+    }
+    if (room.winnerId !== cache.winnerId) {
+      delta.winnerId = room.winnerId;
+      cache.winnerId = room.winnerId;
+      hasChanges = true;
+    }
+    if (room.winnerTeam !== cache.winnerTeam) {
+      delta.winnerTeam = room.winnerTeam;
+      cache.winnerTeam = room.winnerTeam;
+      hasChanges = true;
+    }
+
+    // Diff players (quantized)
+    const addedPlayers: PlayerSnapshot[] = [];
+    const removedPlayerIds: string[] = [];
+    const playerDeltas: PlayerDelta[] = [];
+
+    for (const oldId of cache.players.keys()) {
+      if (!room.players.has(oldId)) {
+        removedPlayerIds.push(oldId);
+        cache.players.delete(oldId);
+      }
+    }
+
+    for (const p of room.players.values()) {
+      const next = snapshotPlayerQuantized(p);
+      const prev = cache.players.get(p.id);
+      if (!prev) {
+        addedPlayers.push(next);
+        cache.players.set(p.id, next);
+        continue;
+      }
+
+      const pd: PlayerDelta = { id: p.id };
+      let pChanged = false;
+      if (next.alive !== prev.alive) { pd.alive = next.alive; pChanged = true; }
+      if (next.health !== prev.health) { pd.health = next.health; pChanged = true; }
+      if (next.x !== prev.x) { pd.x = next.x; pChanged = true; }
+      if (next.y !== prev.y) { pd.y = next.y; pChanged = true; }
+      if (next.z !== prev.z) { pd.z = next.z; pChanged = true; }
+      if (next.yaw !== prev.yaw) { pd.yaw = next.yaw; pChanged = true; }
+      if (next.pitch !== prev.pitch) { pd.pitch = next.pitch; pChanged = true; }
+      if (next.vx !== prev.vx) { pd.vx = next.vx; pChanged = true; }
+      if (next.vy !== prev.vy) { pd.vy = next.vy; pChanged = true; }
+      if (next.vz !== prev.vz) { pd.vz = next.vz; pChanged = true; }
+      if (next.weapon !== prev.weapon) { pd.weapon = next.weapon; pChanged = true; }
+      if (next.kills !== prev.kills) { pd.kills = next.kills; pChanged = true; }
+      if (next.deaths !== prev.deaths) { pd.deaths = next.deaths; pChanged = true; }
+      if (next.stuckPlungers !== prev.stuckPlungers) { pd.stuckPlungers = next.stuckPlungers; pChanged = true; }
+      if (next.soakedUntil !== prev.soakedUntil) { pd.soakedUntil = next.soakedUntil; pChanged = true; }
+      if (next.respawnAt !== prev.respawnAt) { pd.respawnAt = next.respawnAt; pChanged = true; }
+      if (next.coins !== prev.coins) { pd.coins = next.coins; pChanged = true; }
+      if (next.kartColorId !== prev.kartColorId) { pd.kartColorId = next.kartColorId; pChanged = true; }
+      if (next.ready !== prev.ready) { pd.ready = next.ready; pChanged = true; }
+      if (next.connected !== prev.connected) { pd.connected = next.connected; pChanged = true; }
+      if (next.team !== prev.team) { pd.team = next.team; pChanged = true; }
+      if (
+        next.unlockedWeapons.length !== prev.unlockedWeapons.length ||
+        next.unlockedWeapons.some((w, i) => w !== prev.unlockedWeapons[i])
+      ) {
+        pd.unlockedWeapons = next.unlockedWeapons;
+        pChanged = true;
+      }
+      if (
+        next.ammo.banana !== prev.ammo.banana ||
+        next.ammo.water !== prev.ammo.water ||
+        next.ammo.rocket !== prev.ammo.rocket ||
+        next.ammo.plunger !== prev.ammo.plunger ||
+        next.ammo.slipper !== prev.ammo.slipper
+      ) {
+        pd.ammo = next.ammo;
+        pChanged = true;
+      }
+
+      if (pChanged) {
+        playerDeltas.push(pd);
+        cache.players.set(p.id, next);
+      }
+    }
+
+    if (addedPlayers.length > 0) {
+      delta.addedPlayers = addedPlayers;
+      hasChanges = true;
+    }
+    if (removedPlayerIds.length > 0) {
+      delta.removedPlayerIds = removedPlayerIds;
+      hasChanges = true;
+    }
+    if (playerDeltas.length > 0) {
+      delta.players = playerDeltas;
+      hasChanges = true;
+    }
+
+    const doorsJson = JSON.stringify(room.doors);
+    if (doorsJson !== cache.doorsJson) {
+      delta.doors = room.doors;
+      cache.doorsJson = doorsJson;
+      hasChanges = true;
+    }
+
+    const parkJson = JSON.stringify(room.park);
+    if (parkJson !== cache.parkJson) {
+      delta.park = room.park;
+      cache.parkJson = parkJson;
+      hasChanges = true;
+    }
+
+    const cityJson = JSON.stringify(room.city);
+    if (cityJson !== cache.cityJson) {
+      delta.city = room.city;
+      cache.cityJson = cityJson;
+      hasChanges = true;
+    }
+
+    const ridesJson = JSON.stringify(room.rides);
+    if (ridesJson !== cache.ridesJson) {
+      delta.rides = room.rides;
+      cache.ridesJson = ridesJson;
+      hasChanges = true;
+    }
+
+    const raceJson = JSON.stringify(room.race);
+    if (raceJson !== cache.raceJson) {
+      delta.race = room.race;
+      cache.raceJson = raceJson;
+      hasChanges = true;
+    }
+
+    room.dirty = false;
+    if (!hasChanges) return;
+    io.to(room.code).emit('room:delta', delta);
+  }
+
   function startCountdown(room: ServerRoom) {
     if (room.phase !== 'lobby') return;
     room.phase = 'countdown';
@@ -534,7 +807,7 @@ async function startServer() {
       resetPlayerForMatch(p, room, idx++);
     }
     initRaceForRoom(room);
-    io.to(room.code).emit('room:state', serializeRoom(room));
+    emitFullRoomState(room);
   }
 
   function finishMatch(room: ServerRoom) {
@@ -555,7 +828,7 @@ async function startServer() {
       }
       room.winnerId = best?.id;
     }
-    io.to(room.code).emit('room:state', serializeRoom(room));
+    emitFullRoomState(room);
   }
 
   function handleElimination(
@@ -570,6 +843,7 @@ async function startServer() {
     victim.health = 0;
     victim.deaths += 1;
     victim.respawnAt = Date.now() + 3000;
+    markRoomDirty(room);
 
     if (killer && killer.id !== victim.id) {
       killer.kills += 1;
@@ -630,6 +904,7 @@ async function startServer() {
     const kbMult = GAME_MODES[room.settings.mode].knockbackMult;
     const finalDamage = Math.max(0, Math.round(damage));
     victim.health = Math.max(0, victim.health - finalDamage);
+    markRoomDirty(room);
 
     if (attacker && attacker.id !== victim.id) {
       victim.lastAttackerId = attacker.id;
@@ -696,11 +971,14 @@ async function startServer() {
     if (room.players.size === 0) {
       rooms.delete(room.code);
     } else {
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitFullRoomState(room);
     }
   }
 
   io.on('connection', (socket) => {
+    socket.on('net:ping', (ts: number) => {
+      socket.emit('net:pong', ts);
+    });
     socket.on('room:create', (payload, ack) => {
       try {
         detachSocket(socket, true);
@@ -780,14 +1058,16 @@ async function startServer() {
           teamScores: [0, 0],
           lastTickAt: Date.now(),
           autoStartTriggered: false,
+          tickCount: 0,
+          dirty: true,
+          netCache: null,
         };
 
         rooms.set(code, room);
         socketToPlayer.set(socket.id, { roomCode: code, playerId });
         socket.join(code);
 
-        const state = serializeRoom(room);
-        io.to(code).emit('room:state', state);
+        const state = emitFullRoomState(room);
         ack?.({ ok: true, playerId, room: state });
       } catch (err) {
         ack?.({ ok: false, error: 'Failed to create room' });
@@ -815,8 +1095,7 @@ async function startServer() {
           existing.disconnectedAt = null;
           socketToPlayer.set(socket.id, { roomCode: room.code, playerId: existing.id });
           socket.join(room.code);
-          const state = serializeRoom(room);
-          io.to(room.code).emit('room:state', state);
+          const state = emitFullRoomState(room);
           ack?.({ ok: true, playerId: existing.id, room: state });
           return;
         }
@@ -888,8 +1167,7 @@ async function startServer() {
         socketToPlayer.set(socket.id, { roomCode: room.code, playerId: player.id });
         socket.join(room.code);
 
-        const state = serializeRoom(room);
-        io.to(room.code).emit('room:state', state);
+        const state = emitFullRoomState(room);
         ack?.({ ok: true, playerId: player.id, room: state });
       } catch (err) {
         ack?.({ ok: false, error: 'Failed to join room' });
@@ -926,7 +1204,7 @@ async function startServer() {
       if (!player) return;
 
       player.ready = typeof payload?.ready === 'boolean' ? payload.ready : !player.ready;
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitFullRoomState(room);
 
       // Auto-start when at least 2 players and everyone is ready
       const activePlayers = Array.from(room.players.values()).filter((p) => p.connected);
@@ -957,7 +1235,7 @@ async function startServer() {
         p.unlockedWeapons = getUnlockedWeapons(room.settings, 0);
         p.weapon = room.settings.mode === 'slipper' ? 'slipper' : 'banana';
       }
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitFullRoomState(room);
     });
 
     socket.on('room:kartColor', (payload) => {
@@ -970,7 +1248,7 @@ async function startServer() {
       const preset = KART_COLOR_PRESETS.find((c) => c.id === payload?.colorId);
       if (!preset) return;
       player.kartColorId = preset.id;
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitFullRoomState(room);
     });
 
     socket.on('room:switchTeam', () => {
@@ -981,7 +1259,7 @@ async function startServer() {
       const player = room.players.get(link.playerId);
       if (!player) return;
       player.team = player.team === 0 ? 1 : 0;
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitFullRoomState(room);
     });
 
     socket.on('room:start', () => {
@@ -1021,7 +1299,7 @@ async function startServer() {
         p.ready = false;
         resetPlayerForMatch(p, room, idx++);
       }
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitFullRoomState(room);
     });
 
     socket.on('park:interact', (payload) => {
@@ -1050,7 +1328,7 @@ async function startServer() {
         player.x = wp.x;
         player.y = wp.y;
         player.z = wp.z;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'stand') {
         const seatId = releasePlayerParkSeat(room, player.id);
         if (seatId) {
@@ -1060,7 +1338,7 @@ async function startServer() {
             player.z = seat.exitZ;
             player.y = Math.max(0, seat.y - 0.3);
           }
-          io.to(room.code).emit('room:state', serializeRoom(room));
+          markRoomDirty(room);
         }
       } else if (kind === 'pump') {
         const raw = Number(payload?.input) || 0;
@@ -1073,7 +1351,7 @@ async function startServer() {
         room.park.ball.vx = 0;
         room.park.ball.vy = 0;
         room.park.ball.vz = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'ball_throw') {
         if (room.park.ball.holderId !== player.id) return;
         const rdx = Number(payload?.dx) || 0;
@@ -1093,14 +1371,14 @@ async function startServer() {
         if (Math.hypot(player.x, player.z) > 6.0) return;
         room.park.fountainBurstUntil = now + 3500;
         io.to(room.code).emit('park:sfx', { kind: 'splash', x: 0, y: 1.5, z: 0 });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'vending') {
         if (Math.hypot(player.x - PARK_VENDING.x, player.z - PARK_VENDING.z) > 3.8) return;
         if (now - room.park.vendingLastAt < 1600) return;
         room.park.vendingLastAt = now;
         player.health = Math.min(player.maxHealth, player.health + 20);
         io.to(room.code).emit('park:sfx', { kind: 'vending', x: PARK_VENDING.x, y: 1.2, z: PARK_VENDING.z, playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'bin_kick') {
         const binId = String(payload?.binId || '');
         const bin = room.park.bins.find((b) => b.id === binId);
@@ -1151,7 +1429,7 @@ async function startServer() {
         item.vx = 0;
         item.vy = 0;
         item.vz = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'item_drop') {
         const item = room.city.shopItems.find((i) => i.holderId === player.id);
         if (!item) return;
@@ -1171,7 +1449,7 @@ async function startServer() {
         if (cat?.category === 'funny') {
           io.to(room.code).emit('city:sfx', { kind: 'squeak', x: item.x, y: item.y, z: item.z, playerId: player.id });
         }
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'item_use') {
         const item = room.city.shopItems.find((i) => i.holderId === player.id);
         if (!item) return;
@@ -1198,7 +1476,7 @@ async function startServer() {
           item.vy = 0;
           item.vz = 0;
           io.to(room.code).emit('city:sfx', { kind: 'shop_consume', catalogId: cat.id, playerId: player.id });
-          io.to(room.code).emit('room:state', serializeRoom(room));
+          markRoomDirty(room);
         }
       } else if (kind === 'shop_buy') {
         const catalogId = String(payload?.catalogId || '');
@@ -1235,7 +1513,7 @@ async function startServer() {
           z: MINI_SHOP_POS.registerZ,
           playerId: player.id,
         });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'skate_mount') {
         const boardId = String(payload?.boardId || '');
         const board = room.city.skateboards.find((b) => b.id === boardId);
@@ -1249,14 +1527,14 @@ async function startServer() {
         board.vy = 0;
         board.vz = 0;
         io.to(room.code).emit('city:sfx', { kind: 'ollie', x: board.x, y: board.y, z: board.z, playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'skate_dismount') {
         const board = room.city.skateboards.find((b) => b.riderId === player.id);
         if (!board) return;
         board.riderId = null;
         board.trickPitch = 0;
         board.trickRoll = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'skate_update') {
         const board = room.city.skateboards.find((b) => b.riderId === player.id);
         if (!board) return;
@@ -1411,7 +1689,7 @@ async function startServer() {
         }
 
         io.to(room.code).emit('city:sfx', { kind: 'coin', x: machine.x, y: 1.2, z: machine.z, playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'arcade_leave') {
         for (const gId of Object.keys(room.city.arcade.activePlayers) as ArcadeGameId[]) {
           room.city.arcade.activePlayers[gId] = room.city.arcade.activePlayers[gId].filter((id) => id !== player.id);
@@ -1439,7 +1717,7 @@ async function startServer() {
           mole.active = false;
           mole.holes = createEmptyMoleHoles();
         }
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'arcade_score') {
         const gameId = String(payload?.gameId || '') as ArcadeGameId;
         const score = Math.max(0, Math.min(999999, Math.floor(Number(payload?.score) || 0)));
@@ -1451,7 +1729,7 @@ async function startServer() {
         } else if (score > 0) {
           player.coins += 5;
         }
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'airhockey_input') {
         const ah = room.city.arcade.airHockey;
         if (ah.seat0 !== player.id && ah.seat1 !== player.id) return;
@@ -1476,7 +1754,7 @@ async function startServer() {
           ah.puckVx = (Math.random() > 0.5 ? 1 : -1) * 0.35;
           ah.puckVy = 0.82;
           io.to(room.code).emit('city:sfx', { kind: 'coin', x: 47.7, y: 1.0, z: 13.4, playerId: player.id });
-          io.to(room.code).emit('room:state', serializeRoom(room));
+          markRoomDirty(room);
         }
       } else if (kind === 'hoops_start') {
         const hoops = room.city.arcade.hoops;
@@ -1494,7 +1772,7 @@ async function startServer() {
         hoops.shotsAttempted = 0;
         hoops.lastGoalAt = 0;
         io.to(room.code).emit('city:sfx', { kind: 'coin', x: 41.7, y: 1.2, z: 11.6, playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'hoops_shot') {
         const hoops = room.city.arcade.hoops;
         if (hoops.playerId !== player.id || !hoops.active) return;
@@ -1513,7 +1791,7 @@ async function startServer() {
         } else {
           hoops.streak = 0;
         }
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'mole_start') {
         const mole = room.city.arcade.whackamole;
         if (mole.playerId && mole.playerId !== player.id) return;
@@ -1532,7 +1810,7 @@ async function startServer() {
         mole.spawnCooldown = 0.25;
         mole.holes = createEmptyMoleHoles();
         io.to(room.code).emit('city:sfx', { kind: 'coin', x: 41.7, y: 1.2, z: 15.0, playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'mole_whack') {
         const mole = room.city.arcade.whackamole;
         if (mole.playerId !== player.id || !mole.active) return;
@@ -1568,7 +1846,7 @@ async function startServer() {
           mole.misses += 1;
           mole.combo = 0;
         }
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       }
     });
 
@@ -1615,7 +1893,7 @@ async function startServer() {
         player.y = tf.pos.y;
         player.z = tf.pos.z;
         io.to(room.code).emit('rides:sfx', { kind: 'latch', ride: 'coaster', playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'coaster_exit') {
         if (coaster.phase !== 'boarding' && coaster.phase !== 'exiting') return;
         let wasSeated = false;
@@ -1632,7 +1910,7 @@ async function startServer() {
         player.vx = 0;
         player.vy = 0;
         player.vz = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'coaster_launch') {
         if (coaster.phase !== 'boarding') return;
         if (!Object.values(coaster.seats).includes(player.id)) return;
@@ -1640,7 +1918,7 @@ async function startServer() {
         coaster.boardingRemaining = 0;
         coaster.speed = 6.5;
         io.to(room.code).emit('rides:sfx', { kind: 'coaster_launch', playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'tower_board') {
         if (tower.phase !== 'boarding' && tower.phase !== 'exiting') return;
         const dist = Math.hypot(player.x - TOWER_POS.x, player.z - TOWER_POS.z);
@@ -1671,7 +1949,7 @@ async function startServer() {
         player.y = tf.pos.y;
         player.z = tf.pos.z;
         io.to(room.code).emit('rides:sfx', { kind: 'latch', ride: 'tower', playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'tower_exit') {
         if (tower.phase !== 'boarding' && tower.phase !== 'exiting') return;
         let wasSeated = false;
@@ -1688,14 +1966,14 @@ async function startServer() {
         player.vx = 0;
         player.vy = 0;
         player.vz = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'tower_launch') {
         if (tower.phase !== 'boarding') return;
         if (!Object.values(tower.seats).includes(player.id)) return;
         tower.phase = 'locking';
         tower.phaseTimer = 0.95;
         io.to(room.code).emit('rides:sfx', { kind: 'tower_lock', playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'rapids_board') {
         const rapids = room.rides.rapids.raft;
         if (rapids.phase !== 'boarding' && rapids.phase !== 'exiting') return;
@@ -1728,7 +2006,7 @@ async function startServer() {
         player.y = tf.pos.y;
         player.z = tf.pos.z;
         io.to(room.code).emit('rides:sfx', { kind: 'latch', ride: 'rapids', playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'rapids_exit') {
         const rapids = room.rides.rapids.raft;
         if (rapids.phase !== 'boarding' && rapids.phase !== 'exiting') return;
@@ -1746,7 +2024,7 @@ async function startServer() {
         player.vx = 0;
         player.vy = 0;
         player.vz = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'rapids_launch') {
         const rapids = room.rides.rapids.raft;
         if (rapids.phase !== 'boarding') return;
@@ -1758,7 +2036,7 @@ async function startServer() {
         rapids.vy = start.tangent.y * 6.5;
         rapids.vz = start.tangent.z * 6.5;
         io.to(room.code).emit('rides:sfx', { kind: 'rapids_launch', playerId: player.id });
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       }
     });
 
@@ -1785,7 +2063,7 @@ async function startServer() {
         player.y = kart.y + 0.15;
         player.z = kart.z;
         player.yaw = kart.yaw;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       } else if (kind === 'exit') {
         if (room.settings.mode === 'race') return;
         const kart = room.race.karts.find((k) => k.driverId === player.id);
@@ -1813,7 +2091,7 @@ async function startServer() {
         player.vx = 0;
         player.vy = 0;
         player.vz = 0;
-        io.to(room.code).emit('room:state', serializeRoom(room));
+        markRoomDirty(room);
       }
     });
 
@@ -1860,8 +2138,10 @@ async function startServer() {
       }
 
       const surf = queryTrackSurface(tx, ny, tz, sampleIdx);
+      const minY = surf.groundY - 4.0;
+      const maxY = surf.groundY + 12.0;
       kart.x = tx;
-      kart.y = surf.groundY + 0.02;
+      kart.y = Math.max(minY, Math.min(maxY, ny));
       kart.z = tz;
       kart.yaw = Number.isFinite(nyaw) ? nyaw : kart.yaw;
       kart.pitch = Number.isFinite(npitch) ? Math.max(-0.8, Math.min(0.8, npitch)) : 0;
@@ -1881,12 +2161,12 @@ async function startServer() {
         if (resolveKartPairCollision(kart, other)) {
           collided = true;
           const qOther = clampKartToCircuit(other, dtSec, false);
-          other.y = qOther.groundY + 0.02;
+          other.y = Math.max(qOther.groundY - 4.0, Math.min(qOther.groundY + 12.0, other.y));
         }
       }
       if (collided) {
         const qSelf = clampKartToCircuit(kart, dtSec, false);
-        kart.y = qSelf.groundY + 0.02;
+        kart.y = Math.max(qSelf.groundY - 4.0, Math.min(qSelf.groundY + 12.0, kart.y));
       }
 
       player.x = kart.x;
@@ -1958,6 +2238,27 @@ async function startServer() {
       }
     });
 
+    socket.on('kart:sfx', (payload) => {
+      const link = socketToPlayer.get(socket.id);
+      if (!link) return;
+      const room = rooms.get(link.roomCode);
+      if (!room || room.phase !== 'playing') return;
+      const player = room.players.get(link.playerId);
+      if (!player || !player.alive) return;
+      const kind = String(payload?.kind || '');
+      if (!['metal', 'laser', 'fire', 'crusher', 'rock', 'water', 'jump'].includes(kind)) return;
+      const x = Number(payload?.x);
+      const y = Number(payload?.y);
+      const z = Number(payload?.z);
+      socket.to(room.code).emit('kart:sfx', {
+        kind,
+        x: Number.isFinite(x) ? x : player.x,
+        y: Number.isFinite(y) ? y : player.y,
+        z: Number.isFinite(z) ? z : player.z,
+        playerId: player.id,
+      });
+    });
+
     socket.on('door:toggle', (payload) => {
       const link = socketToPlayer.get(socket.id);
       if (!link) return;
@@ -1988,7 +2289,7 @@ async function startServer() {
           }
         }
       }
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      markRoomDirty(room);
     });
 
     socket.on('player:move', (payload) => {
@@ -2328,7 +2629,8 @@ async function startServer() {
           }
         }
 
-        // Step projectiles with 3 sub-steps to prevent tunneling
+        // Step projectiles with 2 parabolic sub-steps + continuous swept CCD against players & world/doors
+        const doorMask = buildDoorClosedMask(room.doors);
         const remainingProjectiles: ServerProjectile[] = [];
         for (const proj of room.projectiles) {
           if (now >= proj.expiresAt) continue;
@@ -2337,31 +2639,72 @@ async function startServer() {
           const attacker = room.players.get(proj.ownerId) ?? null;
           let hit = false;
           let hitPlayer: ServerPlayer | null = null;
-          const subSteps = 3;
+          const subSteps = 2;
           const subDt = dt / subSteps;
 
           for (let s = 0; s < subSteps; s++) {
+            const prevX = proj.x;
+            const prevY = proj.y;
+            const prevZ = proj.z;
             proj.vy -= proj.gravity * subDt;
             proj.x += proj.vx * subDt;
             proj.y += proj.vy * subDt;
             proj.z += proj.vz * subDt;
 
-            // Check player hit (capsule check)
+            const worldHit = checkSegmentHitsWorld(
+              prevX,
+              prevY,
+              prevZ,
+              proj.x,
+              proj.y,
+              proj.z,
+              worldTimeSec,
+              doorMask,
+              0.08
+            );
+            let bestT = worldHit.hit ? worldHit.t : 2;
+            let bestPlayer: ServerPlayer | null = null;
+            let hitX = worldHit.x;
+            let hitY = worldHit.y;
+            let hitZ = worldHit.z;
+
             for (const target of room.players.values()) {
               if (!target.alive || target.id === proj.ownerId) continue;
-              const dx = proj.x - target.x;
-              const dz = proj.z - target.z;
-              const horizDist = Math.hypot(dx, dz);
-              if (horizDist <= PLAYER_RADIUS + 0.35 && proj.y >= target.y - 0.1 && proj.y <= target.y + PLAYER_HEIGHT + 0.2) {
-                hit = true;
-                hitPlayer = target;
-                break;
+              const pHit = segmentIntersectsCapsule(
+                prevX,
+                prevY,
+                prevZ,
+                proj.x,
+                proj.y,
+                proj.z,
+                target.x,
+                target.y,
+                target.z,
+                PLAYER_RADIUS,
+                PLAYER_HEIGHT,
+                0.32
+              );
+              if (pHit.hit && pHit.t < bestT) {
+                bestT = pHit.t;
+                bestPlayer = target;
+                hitX = pHit.x;
+                hitY = pHit.y;
+                hitZ = pHit.z;
               }
             }
-            if (hit) break;
 
-            // Check world hit
-            if (checkPointHitsWorld(proj.x, proj.y, proj.z, worldTimeSec, room.doors)) {
+            if (bestPlayer) {
+              proj.x = hitX;
+              proj.y = hitY;
+              proj.z = hitZ;
+              hit = true;
+              hitPlayer = bestPlayer;
+              break;
+            }
+            if (worldHit.hit) {
+              proj.x = worldHit.x;
+              proj.y = worldHit.y;
+              proj.z = worldHit.z;
               hit = true;
               break;
             }
@@ -2466,6 +2809,14 @@ async function startServer() {
           io.to(room.code).emit('park:sfx', { kind: 'swish', x: PARK_HOOP.rimX, y: PARK_HOOP.rimY, z: PARK_HOOP.rimZ });
         } else if (parkEvents.bounced) {
           io.to(room.code).emit('park:sfx', { kind: 'bounce', x: room.park.ball.x, y: room.park.ball.y, z: room.park.ball.z });
+        }
+        if (parkEvents.splashed) {
+          io.to(room.code).emit('park:sfx', {
+            kind: 'splash',
+            x: parkEvents.splashed.x,
+            y: parkEvents.splashed.y,
+            z: parkEvents.splashed.z,
+          });
         }
         if (parkEvents.binKnockedIds.length > 0) {
           io.to(room.code).emit('park:sfx', { kind: 'bin', x: room.players.values().next().value?.x ?? -6, y: 0.4, z: -28 });
@@ -2592,9 +2943,17 @@ async function startServer() {
             }
           }
         }
+
+        // Authoritative Collapsing Road Obstacle Plates on Mega Go-Kart Circuit
+        if (!room.race.obstacles) {
+          room.race.obstacles = createInitialKartObstacles(now);
+        }
+        if (stepKartObstaclesSimulation(room.race.obstacles, TRACK_SAMPLES, room.race.karts, now, false)) {
+          markRoomDirty(room);
+        }
       }
 
-      io.to(room.code).emit('room:state', serializeRoom(room));
+      emitRoomTickUpdate(room, now);
     }
   }, TICK_MS);
 

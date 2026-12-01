@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GraphicsQuality } from '../shared/gameConfig';
+import { MAP_BOXES } from '../shared/chaosCityData';
 
 export interface WorldZoneRoots {
   cityStructures: THREE.Group;
@@ -168,6 +169,12 @@ export interface BasicMatOpts {
   depthWrite?: boolean;
 }
 
+export interface CullingStats {
+  activeObjects: number;
+  culledObjects: number;
+  occludedObjects: number;
+}
+
 export interface RenderCache {
   zones: WorldZoneRoots;
   maxAniso: number;
@@ -203,6 +210,10 @@ export interface RenderCache {
   registerDetailShadowCaster: (obj: THREE.Object3D) => void;
   registerContactShadowGroup: (g: THREE.Object3D) => void;
   registerHaloMesh: (m: THREE.Object3D) => void;
+  registerDistanceDetail: (obj: THREE.Object3D, baseDist: number, cx?: number, cy?: number, cz?: number) => void;
+  registerLodPair: (highObj: THREE.Object3D, lowObj: THREE.Object3D, switchDist: number, cx?: number, cy?: number, cz?: number) => void;
+  isPointOccluded: (camX: number, camY: number, camZ: number, tx: number, ty: number, tz: number, targetRadius?: number) => boolean;
+  updateVisibilityAndLod: (camera: THREE.PerspectiveCamera, tier: GraphicsQuality) => CullingStats;
   applyQuality: (tier: GraphicsQuality) => void;
   createBatch: () => BatchCollector;
   dispose: () => void;
@@ -252,6 +263,111 @@ export function createRenderCache(scene: THREE.Scene, maxAniso: number): RenderC
   const detailShadowCasters: THREE.Object3D[] = [];
   const contactShadowGroups: THREE.Object3D[] = [];
   const haloMeshes: THREE.Object3D[] = [];
+
+  const distanceDetails: Array<{ obj: THREE.Object3D; baseDist: number; cx: number; cy: number; cz: number; hasCenter: boolean }> = [];
+  const lodPairs: Array<{ highObj: THREE.Object3D; lowObj: THREE.Object3D; switchDist: number; cx: number; cy: number; cz: number }> = [];
+
+  // Solid building occluders computed once from MAP_BOXES (walls/buildings >= 4.2m tall and >= 5m span)
+  const occluders: Array<{ minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; cx: number; cy: number; cz: number }> = [];
+  for (let i = 0; i < MAP_BOXES.length; i++) {
+    const b = MAP_BOXES[i];
+    if (b.h >= 4.2 && (b.w >= 4.5 || b.d >= 4.5)) {
+      occluders.push({
+        minX: b.x - b.w * 0.5,
+        maxX: b.x + b.w * 0.5,
+        minY: b.y,
+        maxY: b.y + b.h,
+        minZ: b.z - b.d * 0.5,
+        maxZ: b.z + b.d * 0.5,
+        cx: b.x,
+        cy: b.y + b.h * 0.5,
+        cz: b.z,
+      });
+    }
+  }
+
+  const _frustum = new THREE.Frustum();
+  const _projScreenMat = new THREE.Matrix4();
+  const _box3 = new THREE.Box3();
+  const _sphere = new THREE.Sphere();
+  const _zoneBounds = new Map<THREE.Object3D, THREE.Box3>();
+  let zoneBoundsBuilt = false;
+
+  const isPointOccluded = (
+    camX: number,
+    camY: number,
+    camZ: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    targetRadius = 0.8
+  ): boolean => {
+    const dx = tx - camX;
+    const dy = ty - camY;
+    const dz = tz - camZ;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq < 196) return false; // < 14m never occluded
+
+    // Check against large building occluders via slab raycast with angular pad check
+    for (let i = 0; i < occluders.length; i++) {
+      const oc = occluders[i];
+      // Skip if camera is inside or right next to this occluder box
+      if (
+        camX >= oc.minX - 0.8 && camX <= oc.maxX + 0.8 &&
+        camZ >= oc.minZ - 0.8 && camZ <= oc.maxZ + 0.8 &&
+        camY >= oc.minY - 0.5 && camY <= oc.maxY + 0.8
+      ) {
+        continue;
+      }
+      // Shrink occluder slightly by targetRadius so edges never false-occlude wide targets
+      const pad = Math.min(1.4, targetRadius * 0.5);
+      const minX = oc.minX + pad;
+      const maxX = oc.maxX - pad;
+      const minY = oc.minY;
+      const maxY = oc.maxY - pad * 0.5;
+      const minZ = oc.minZ + pad;
+      const maxZ = oc.maxZ - pad;
+      if (minX >= maxX || minZ >= maxZ || minY >= maxY) continue;
+
+      let tMin = 0;
+      let tMax = 0.96; // Strictly in front of target
+      if (Math.abs(dx) < 1e-6) {
+        if (camX < minX || camX > maxX) continue;
+      } else {
+        const inv = 1 / dx;
+        let t1 = (minX - camX) * inv;
+        let t2 = (maxX - camX) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+      if (Math.abs(dy) < 1e-6) {
+        if (camY < minY || camY > maxY) continue;
+      } else {
+        const inv = 1 / dy;
+        let t1 = (minY - camY) * inv;
+        let t2 = (maxY - camY) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (camZ < minZ || camZ > maxZ) continue;
+      } else {
+        const inv = 1 / dz;
+        let t1 = (minZ - camZ) * inv;
+        let t2 = (maxZ - camZ) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+      if (tMin > 0.02 && tMin <= tMax) return true;
+    }
+    return false;
+  };
 
   const stdMat = (color: number, opts?: StdMatOpts): THREE.MeshStandardMaterial => {
     const r = opts?.roughness ?? 0.5;
@@ -414,6 +530,129 @@ export function createRenderCache(scene: THREE.Scene, maxAniso: number): RenderC
     }
   };
 
+  const tierDistMult = (tier: GraphicsQuality) =>
+    tier === 'low' ? 0.58 : tier === 'medium' ? 0.82 : tier === 'high' ? 1.05 : 1.4;
+
+  const ensureZoneBounds = () => {
+    if (zoneBoundsBuilt) return;
+    zoneBoundsBuilt = true;
+    for (const z of zones.allZones) {
+      z.updateWorldMatrix(true, true);
+      const b = new THREE.Box3().setFromObject(z);
+      if (!b.isEmpty()) _zoneBounds.set(z, b);
+    }
+  };
+
+  const updateVisibilityAndLod = (camera: THREE.PerspectiveCamera, tier: GraphicsQuality): CullingStats => {
+    ensureZoneBounds();
+    _projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    _frustum.setFromProjectionMatrix(_projScreenMat);
+
+    const cx = camera.position.x;
+    const cy = camera.position.y;
+    const cz = camera.position.z;
+    const mult = tierDistMult(tier);
+
+    let activeObjects = 0;
+    let culledObjects = 0;
+    let occludedObjects = 0;
+
+    // 1. Hierarchical Zone Frustum + Distance + Building Occlusion Culling
+    // Interior details (Mini Shop shelves/items, Arcade cabinets/table) cull beyond range or behind walls
+    const distShop = Math.hypot(cx - 29, cz + 13);
+    const distArcade = Math.hypot(cx - 45, cz - 13);
+    const interiorCullRange = 42 * mult;
+    const nearAnyInterior = distShop < interiorCullRange || distArcade < interiorCullRange;
+    if (!nearAnyInterior) {
+      zones.cityInteriors.visible = false;
+      culledObjects += zones.cityInteriors.children.length;
+    } else {
+      const shopVisible = distShop < interiorCullRange && !isPointOccluded(cx, cy, cz, 29, 1.5, -13, 3.2);
+      const arcadeVisible = distArcade < interiorCullRange && !isPointOccluded(cx, cy, cz, 45, 1.5, 13, 3.8);
+      zones.cityInteriors.visible = shopVisible || arcadeVisible;
+      if (!zones.cityInteriors.visible) {
+        occludedObjects += zones.cityInteriors.children.length;
+      } else {
+        activeObjects += zones.cityInteriors.children.length;
+      }
+    }
+
+    // Distance + Frustum culling for major off-plaza zones (Kart Circuit, Rapids, Park, CityDetails)
+    const zoneConfigs: Array<{ group: THREE.Group; maxDist: number; center: [number, number, number]; occRadius: number }> = [
+      { group: zones.parkGroup, maxDist: 165 * mult, center: [-4, 1.8, -38], occRadius: 10 },
+      { group: zones.kartCircuitDetails, maxDist: 480 * mult, center: [220, 4, 0], occRadius: 0 },
+      { group: zones.rapidsDetails, maxDist: 260 * mult, center: [-110, 4, 0], occRadius: 12 },
+    ];
+    for (let i = 0; i < zoneConfigs.length; i++) {
+      const zc = zoneConfigs[i];
+      const zb = _zoneBounds.get(zc.group);
+      if (zb) {
+        if (!_frustum.intersectsBox(zb)) {
+          zc.group.visible = false;
+          culledObjects += zc.group.children.length;
+          continue;
+        }
+        const d = zb.distanceToPoint(camera.position);
+        if (d > zc.maxDist) {
+          zc.group.visible = false;
+          culledObjects += zc.group.children.length;
+          continue;
+        }
+        if (zc.occRadius > 0 && d > 28 && isPointOccluded(cx, cy, cz, zc.center[0], zc.center[1], zc.center[2], zc.occRadius)) {
+          zc.group.visible = false;
+          occludedObjects += zc.group.children.length;
+          continue;
+        }
+      }
+      zc.group.visible = true;
+      activeObjects += zc.group.children.length;
+    }
+
+    // Check main structure zones in frustum
+    for (const mainZone of [zones.cityStructures, zones.cityDetails, zones.kartCircuitMain, zones.rapidsMain]) {
+      const zb = _zoneBounds.get(mainZone);
+      if (zb && !_frustum.intersectsBox(zb)) {
+        mainZone.visible = false;
+        culledObjects += mainZone.children.length;
+      } else {
+        mainZone.visible = true;
+        activeObjects += mainZone.children.length;
+      }
+    }
+
+    // 2. Registered Fine-Grain Distance Details (meadow tufts, wildflowers, grandstands spectators, canyon clutter)
+    for (let i = 0; i < distanceDetails.length; i++) {
+      const dd = distanceDetails[i];
+      const limit = dd.baseDist * mult;
+      let dist = 0;
+      if (dd.hasCenter) {
+        dist = Math.hypot(cx - dd.cx, cy - dd.cy, cz - dd.cz);
+      } else {
+        const bs = (dd.obj as THREE.Mesh).geometry?.boundingSphere;
+        if (bs) {
+          _sphere.copy(bs).applyMatrix4(dd.obj.matrixWorld);
+          dist = Math.max(0, _sphere.center.distanceTo(camera.position) - _sphere.radius);
+        }
+      }
+      const vis = dist <= limit;
+      dd.obj.visible = vis;
+      if (vis) activeObjects++;
+      else culledObjects++;
+    }
+
+    // 3. Registered LOD Pairs (High-Poly vs Low-Poly Silhouettes)
+    for (let i = 0; i < lodPairs.length; i++) {
+      const lp = lodPairs[i];
+      const dist = Math.hypot(cx - lp.cx, cy - lp.cy, cz - lp.cz);
+      const useLow = tier === 'low' || dist > lp.switchDist * mult;
+      lp.highObj.visible = !useLow;
+      lp.lowObj.visible = useLow;
+      activeObjects++;
+    }
+
+    return { activeObjects, culledObjects, occludedObjects };
+  };
+
   return {
     zones,
     maxAniso,
@@ -444,6 +683,15 @@ export function createRenderCache(scene: THREE.Scene, maxAniso: number): RenderC
     registerHaloMesh: (m) => {
       haloMeshes.push(m);
     },
+    registerDistanceDetail: (obj, baseDist, cx = 0, cy = 0, cz = 0) => {
+      const hasCenter = cx !== 0 || cy !== 0 || cz !== 0;
+      distanceDetails.push({ obj, baseDist, cx, cy, cz, hasCenter });
+    },
+    registerLodPair: (highObj, lowObj, switchDist, cx = 0, cy = 0, cz = 0) => {
+      lodPairs.push({ highObj, lowObj, switchDist, cx, cy, cz });
+    },
+    isPointOccluded,
+    updateVisibilityAndLod,
     applyQuality,
     createBatch: () => new BatchCollector(),
     dispose: () => {
@@ -453,6 +701,7 @@ export function createRenderCache(scene: THREE.Scene, maxAniso: number): RenderC
       stdMats.clear();
       basicMats.clear();
       geos.clear();
+      void _box3;
     },
   };
 }

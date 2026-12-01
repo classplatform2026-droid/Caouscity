@@ -86,7 +86,24 @@ export function buildVegetation(scene: THREE.Scene, maxAniso = 4, cache?: Render
   oakTrunks.computeBoundingSphere();
   oakRoots.computeBoundingSphere();
   oakCrowns.computeBoundingSphere();
-  structTarget.add(oakTrunks, oakRoots, oakCrowns);
+
+  // Low-poly LOD canopy proxy (1 low-detail crown per tree instead of 3 overlapping lobes)
+  const lowCrownGeo = new THREE.DodecahedronGeometry(1.75, 0);
+  const oakCrownsLow = new THREE.InstancedMesh(lowCrownGeo, crownMat, oakCoords.length);
+  oakCoords.forEach(([x, z, s], i) => {
+    const y = getTerrainHeightAt(x, z);
+    dummy.position.set(x, y + 3.45 * s, z);
+    dummy.rotation.set(0, i * 1.1, 0);
+    dummy.scale.set(s * 1.15, s * 0.95, s * 1.15);
+    dummy.updateMatrix();
+    oakCrownsLow.setMatrixAt(i, dummy.matrix);
+    tint.setHex(canopyPalette[i % canopyPalette.length]);
+    oakCrownsLow.setColorAt(i, tint);
+  });
+  oakCrownsLow.computeBoundingSphere();
+  oakCrownsLow.visible = false;
+  cache?.registerLodPair(oakCrowns, oakCrownsLow, 88, 0, 3, 0);
+  structTarget.add(oakTrunks, oakRoots, oakCrowns, oakCrownsLow);
 
   // 2. 3-Tier Layered Alpine Pine Trees (InstancedMesh)
   const pineCoords: Array<[number, number, number]> = [
@@ -178,6 +195,7 @@ export function buildVegetation(scene: THREE.Scene, maxAniso = 4, cache?: Render
     bushes.setMatrixAt(i, dummy.matrix);
   });
   bushes.computeBoundingSphere();
+  cache?.registerDistanceDetail(bushes, 96, 0, 0.5, 0);
   detailTarget.add(bushes);
 
   // 4. Colorful Outskirts Rocks (InstancedMesh)
@@ -261,6 +279,8 @@ export function buildVegetation(scene: THREE.Scene, maxAniso = 4, cache?: Render
   });
   tufts.computeBoundingSphere();
   flowers.computeBoundingSphere();
+  cache?.registerDistanceDetail(tufts, 68, 0, 0.2, 0);
+  cache?.registerDistanceDetail(flowers, 64, 0, 0.3, 0);
   detailTarget.add(tufts, flowers);
 
   // 6. Short Decorative Residential Picket Fences flush beside front cottage facades (InstancedMesh batched)

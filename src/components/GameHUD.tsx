@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Activity,
   Coins,
   Crosshair,
   Eye,
@@ -43,10 +44,12 @@ interface GameHUDProps {
   damageFlash: boolean;
   muted: boolean;
   scoreboardOpen: boolean;
+  perfOpen?: boolean;
   isTouchLayout: boolean;
   hudPrefs: HudPreferences;
   onToggleMute: () => void;
   onToggleScoreboard: () => void;
+  onTogglePerf?: () => void;
   onToggleHudVisible: () => void;
   onOpenHudCustomizer: () => void;
   onSwitchWeapon: (w: WeaponId) => void;
@@ -100,10 +103,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   damageFlash,
   muted,
   scoreboardOpen,
+  perfOpen,
   isTouchLayout,
   hudPrefs,
   onToggleMute,
   onToggleScoreboard,
+  onTogglePerf,
   onToggleHudVisible,
   onOpenHudCustomizer,
   onSwitchWeapon,
@@ -213,6 +218,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
               </button>
+
+              {onTogglePerf && (
+                <button
+                  type="button"
+                  onClick={onTogglePerf}
+                  title="Performance Monitor (F3)"
+                  aria-label="Performance Monitor"
+                  className={`w-8 h-8 rounded-lg backdrop-blur-sm border flex items-center justify-center ${
+                    perfOpen
+                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-300'
+                      : 'bg-slate-950/65 border-white/12 text-slate-300 hover:text-white hover:bg-slate-900/85'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Compact Upper-Left Health Strip (hidden when driving or in Kart Grand Prix) */}

@@ -14,11 +14,13 @@ import {
   SettingsModal,
   TouchModeSetting,
 } from './components/MenuScreens';
+import { PerfOverlay } from './components/PerfOverlay';
 import {
   ArcadeGameId,
   GameMode,
   GraphicsQuality,
   KillFeedItem,
+  RoomDeltaPayload,
   RoomStatePayload,
   WEAPONS,
   WeaponId,
@@ -111,6 +113,52 @@ const DEFAULT_HUD: LocalHudSnapshot = {
 
 const FALLBACK_ARCADE_STATE = createInitialCityFeaturesState().arcade;
 
+function applyRoomDelta(prev: RoomStatePayload, delta: RoomDeltaPayload): RoomStatePayload {
+  const removed = delta.removedPlayerIds?.length ? new Set(delta.removedPlayerIds) : null;
+  const patchMap = delta.players?.length
+    ? new Map(delta.players.map((pd) => [pd.id, pd]))
+    : null;
+
+  let players = prev.players;
+  if (removed || patchMap || delta.addedPlayers?.length) {
+    players = [];
+    const seen = new Set<string>();
+    for (const p of prev.players) {
+      if (removed?.has(p.id)) continue;
+      seen.add(p.id);
+      const patch = patchMap?.get(p.id);
+      players.push(patch ? { ...p, ...patch } : p);
+    }
+    if (delta.addedPlayers) {
+      for (const ap of delta.addedPlayers) {
+        if (!seen.has(ap.id)) {
+          seen.add(ap.id);
+          players.push(ap);
+        }
+      }
+    }
+  }
+
+  return {
+    ...prev,
+    serverTime: delta.serverTime,
+    phase: delta.phase ?? prev.phase,
+    hostId: delta.hostId ?? prev.hostId,
+    settings: delta.settings ?? prev.settings,
+    countdownRemaining: delta.countdownRemaining ?? prev.countdownRemaining,
+    timeRemaining: delta.timeRemaining ?? prev.timeRemaining,
+    teamScores: delta.teamScores ?? prev.teamScores,
+    winnerId: delta.winnerId !== undefined ? delta.winnerId : prev.winnerId,
+    winnerTeam: delta.winnerTeam !== undefined ? delta.winnerTeam : prev.winnerTeam,
+    players,
+    doors: delta.doors ?? prev.doors,
+    park: delta.park ?? prev.park,
+    city: delta.city ?? prev.city,
+    rides: delta.rides ?? prev.rides,
+    race: delta.race ?? prev.race,
+  };
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<ChaosEngine | null>(null);
@@ -136,6 +184,11 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
 
   const [roomState, setRoomState] = useState<RoomStatePayload | null>(null);
+  const roomStateRef = useRef<RoomStatePayload | null>(null);
+  const updateRoomState = useCallback((next: RoomStatePayload | null) => {
+    roomStateRef.current = next;
+    setRoomState(next);
+  }, []);
   const [localPlayerId, setLocalPlayerId] = useState<string>(tokenRef.current);
   const [hud, setHud] = useState<LocalHudSnapshot>(DEFAULT_HUD);
   const [killFeed, setKillFeed] = useState<KillFeedItem[]>([]);
@@ -146,10 +199,12 @@ export default function App() {
   const [shopOpen, setShopOpen] = useState(false);
   const [arcadeGame, setArcadeGame] = useState<ArcadeGameId | null>(null);
 
-  // Settings
+  // Settings & Performance Monitor
   const [howToOpen, setHowToOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [perfOpen, setPerfOpen] = useState(false);
   const [quality, setQuality] = useState<GraphicsQuality>('medium');
+  const [autoScale, setAutoScale] = useState(true);
   const [sensitivity, setSensitivity] = useState(1.0);
   const [muted, setMuted] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(true);
@@ -245,6 +300,9 @@ export default function App() {
       onKartStateEmit: (state) => {
         socketRef.current?.emit('kart:state', state);
       },
+      onKartSfxEmit: (data) => {
+        socketRef.current?.emit('kart:sfx', data);
+      },
       onOpenShop: () => {
         setShopOpen(true);
       },
@@ -281,8 +339,8 @@ export default function App() {
     });
     socketRef.current = socket;
 
-    socket.on('room:state', (state: RoomStatePayload) => {
-      setRoomState(state);
+    const applySyncedRoomState = (state: RoomStatePayload) => {
+      updateRoomState(state);
       setScreen('room');
 
       // Countdown beep cues
@@ -317,7 +375,40 @@ export default function App() {
         setHudCustomizing(false);
         engineRef.current?.setModeMenu();
       }
+    };
+
+    socket.on('room:state', (state: RoomStatePayload) => {
+      try {
+        engineRef.current?.recordNetBytes(JSON.stringify(state).length);
+      } catch {
+        // ignore sizing error
+      }
+      applySyncedRoomState(state);
     });
+
+    socket.on('room:delta', (delta: RoomDeltaPayload) => {
+      try {
+        engineRef.current?.recordNetBytes(JSON.stringify(delta).length);
+      } catch {
+        // ignore sizing error
+      }
+      const prev = roomStateRef.current;
+      if (!prev) return;
+      const merged = applyRoomDelta(prev, delta);
+      applySyncedRoomState(merged);
+    });
+
+    socket.on('net:pong', (ts: number) => {
+      if (typeof ts === 'number') {
+        engineRef.current?.recordNetRtt(Math.max(0, performance.now() - ts));
+      }
+    });
+
+    const pingInterval = window.setInterval(() => {
+      if (socket.connected) {
+        socket.emit('net:ping', performance.now());
+      }
+    }, 2000);
 
     socket.on('park:sfx', (data) => {
       engineRef.current?.handleParkSfx(data);
@@ -329,6 +420,10 @@ export default function App() {
 
     socket.on('rides:sfx', (data) => {
       engineRef.current?.handleRidesSfx(data);
+    });
+
+    socket.on('kart:sfx', (data) => {
+      engineRef.current?.handleKartSfx(data);
     });
 
     socket.on('projectile:spawn', (data) => {
@@ -395,10 +490,11 @@ export default function App() {
     });
 
     return () => {
+      window.clearInterval(pingInterval);
       socket.disconnect();
       socketRef.current = null;
     };
-  }, []);
+  }, [updateRoomState]);
 
   // Auto-join from URL ?room=CODE once on mount if present
   useEffect(() => {
@@ -410,10 +506,13 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keyboard Tab scoreboard toggle
+  // Keyboard Tab scoreboard & F3 PerfOverlay toggle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Tab' && screen === 'room' && roomState?.phase === 'playing') {
+      if (e.code === 'F3') {
+        e.preventDefault();
+        setPerfOpen((v) => !v);
+      } else if (e.code === 'Tab' && screen === 'room' && roomState?.phase === 'playing') {
         e.preventDefault();
         setScoreboardOpen((o) => !o);
       } else if (e.code === 'Escape') {
@@ -443,7 +542,7 @@ export default function App() {
           setConnecting(false);
           if (res?.ok && res.room) {
             setLocalPlayerId(res.playerId || tokenRef.current);
-            setRoomState(res.room);
+            updateRoomState(res.room);
             setScreen('room');
           } else {
             setErrorMsg(res?.error || 'Could not create room.');
@@ -451,7 +550,7 @@ export default function App() {
         }
       );
     },
-    [playerName, musicEnabled]
+    [playerName, musicEnabled, updateRoomState]
   );
 
   const handleJoinRoom = useCallback(
@@ -473,7 +572,7 @@ export default function App() {
           setConnecting(false);
           if (res?.ok && res.room) {
             setLocalPlayerId(res.playerId || tokenRef.current);
-            setRoomState(res.room);
+            updateRoomState(res.room);
             setScreen('room');
           } else {
             setErrorMsg(res?.error || 'Could not join room.');
@@ -481,7 +580,7 @@ export default function App() {
         }
       );
     },
-    [joinCodeInput, playerName, musicEnabled]
+    [joinCodeInput, playerName, musicEnabled, updateRoomState]
   );
 
   const handlePlayOnline = useCallback(() => {
@@ -519,7 +618,7 @@ export default function App() {
 
   const handleLeave = () => {
     socketRef.current?.emit('room:leave');
-    setRoomState(null);
+    updateRoomState(null);
     setScoreboardOpen(false);
     setShopOpen(false);
     setArcadeGame(null);
@@ -617,6 +716,14 @@ export default function App() {
     engineRef.current?.setQuality(q);
   };
 
+  const handleToggleAutoScale = useCallback(() => {
+    setAutoScale((prev) => {
+      const next = !prev;
+      engineRef.current?.setAutoScale(next);
+      return next;
+    });
+  }, []);
+
   const handleSensitivityChange = (s: number) => {
     setSensitivity(s);
     engineRef.current?.setSensitivity(s);
@@ -700,10 +807,12 @@ export default function App() {
           damageFlash={damageFlash}
           muted={muted}
           scoreboardOpen={scoreboardOpen}
+          perfOpen={perfOpen}
           isTouchLayout={isTouchLayout}
           hudPrefs={hudPrefs}
           onToggleMute={handleToggleMute}
           onToggleScoreboard={() => setScoreboardOpen((o) => !o)}
+          onTogglePerf={() => setPerfOpen((v) => !v)}
           onToggleHudVisible={handleToggleHudVisible}
           onOpenHudCustomizer={() => setHudCustomizing((v) => !v)}
           onSwitchWeapon={(w) => engineRef.current?.switchWeapon(w)}
@@ -818,17 +927,29 @@ export default function App() {
         onClose={handleCloseArcade}
       />
 
+      {/* Live Performance Monitor Overlay (F3 or HUD button) */}
+      <PerfOverlay
+        open={perfOpen}
+        engineRef={engineRef}
+        onToggleAutoScale={handleToggleAutoScale}
+        onClose={() => setPerfOpen(false)}
+      />
+
       {/* Modals */}
       <HowToPlayModal open={howToOpen} onClose={() => setHowToOpen(false)} />
       <SettingsModal
         open={settingsOpen}
         quality={quality}
+        autoScale={autoScale}
+        perfOpen={perfOpen}
         sensitivity={sensitivity}
         muted={muted}
         musicEnabled={musicEnabled}
         touchMode={touchMode}
         hudPrefs={hudPrefs}
         onChangeQuality={handleQualityChange}
+        onToggleAutoScale={handleToggleAutoScale}
+        onTogglePerf={() => setPerfOpen((v) => !v)}
         onChangeSensitivity={handleSensitivityChange}
         onToggleMute={handleToggleMute}
         onToggleMusic={handleToggleMusic}

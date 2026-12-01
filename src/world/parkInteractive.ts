@@ -373,18 +373,29 @@ export function buildInteractivePark(scene: THREE.Scene, maxAniso: number, cache
 
   // === 9. FOUNTAIN SUPER-SPLASH WATER RING ===
   const fountainBurstRing = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.65, 1.15, 3.6, 12, 1, true),
+    new THREE.CylinderGeometry(0.55, 1.45, 3.8, 16, 1, true),
     new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.74,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.45,
+      emissiveIntensity: 0.55,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
   );
-  fountainBurstRing.position.set(0, 2.5, 0);
+  const burstInner = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.85, 4.4, 14, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xf0f9ff,
+      transparent: true,
+      opacity: 0.6,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  fountainBurstRing.add(burstInner);
+  fountainBurstRing.position.set(0, 2.75, 0);
   fountainBurstRing.visible = false;
   (cache ? cache.zones.cityStructures : scene).add(fountainBurstRing);
 

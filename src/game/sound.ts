@@ -434,6 +434,45 @@ class SoundManager {
     noise.start(t);
   }
 
+  public playWaterWade(intensity = 0.6) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+    const dur = 0.14;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.055));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(720 + intensity * 260, t);
+    filter.frequency.exponentialRampToValueAtTime(1450, t + dur);
+    filter.Q.value = 1.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(Math.min(0.22, 0.09 + intensity * 0.1), t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    noise.start(t);
+
+    const bubble = ctx.createOscillator();
+    const bGain = ctx.createGain();
+    bubble.type = 'sine';
+    bubble.frequency.setValueAtTime(290 + Math.random() * 80, t + 0.02);
+    bubble.frequency.exponentialRampToValueAtTime(590, t + 0.085);
+    bGain.gain.setValueAtTime(0.06, t + 0.02);
+    bGain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    bubble.connect(bGain);
+    bGain.connect(this.sfxGain);
+    bubble.start(t + 0.02);
+    bubble.stop(t + 0.095);
+  }
+
   public playSlideWhoosh() {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || this.muted) return;
@@ -1031,6 +1070,70 @@ class SoundManager {
     gain.connect(this.sfxGain);
     osc.start(t);
     osc.stop(t + 0.13);
+  }
+
+  public playKartObstacleHit(kind: 'metal' | 'laser' | 'fire' | 'crusher' | 'rock' | 'water' | 'jump') {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    const t = ctx.currentTime;
+
+    if (kind === 'jump') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(190, t);
+      osc.frequency.exponentialRampToValueAtTime(520, t + 0.22);
+      gain.gain.setValueAtTime(0.2, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.26);
+      return;
+    }
+
+    if (kind === 'laser') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(920, t);
+      osc.frequency.exponentialRampToValueAtTime(160, t + 0.24);
+      gain.gain.setValueAtTime(0.22, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.27);
+      return;
+    }
+
+    if (kind === 'fire' || kind === 'water') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = kind === 'fire' ? 'sawtooth' : 'sine';
+      osc.frequency.setValueAtTime(kind === 'fire' ? 140 : 320, t);
+      osc.frequency.exponentialRampToValueAtTime(kind === 'fire' ? 62 : 180, t + 0.18);
+      gain.gain.setValueAtTime(0.18, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.21);
+      return;
+    }
+
+    // Metal / Crusher / Rock heavy impact
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = kind === 'crusher' ? 'square' : 'triangle';
+    osc.frequency.setValueAtTime(kind === 'metal' ? 260 : 120, t);
+    osc.frequency.exponentialRampToValueAtTime(42, t + 0.22);
+    gain.gain.setValueAtTime(0.26, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.25);
   }
 
   public playKartLap(isFinalLap = false) {

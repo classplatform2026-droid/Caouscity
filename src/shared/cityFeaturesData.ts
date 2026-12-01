@@ -1,3 +1,6 @@
+import { getTerrainHeightAt } from './chaosCityData.ts';
+import { createEmptyWaterQuery, queryWaterAt } from './waterPhysics.ts';
+
 export type ShopItemCategory = 'snack' | 'drink' | 'funny';
 
 export interface ShopCatalogItem {
@@ -27,6 +30,7 @@ export interface ShopWorldItemState {
   homeX: number;
   homeY: number;
   homeZ: number;
+  sleeping?: boolean;
 }
 
 export type ArcadeGameId = 'airhockey' | 'hoops' | 'whackamole';
@@ -145,6 +149,7 @@ export interface SkateboardState {
   trickRoll: number;
   homeX: number;
   homeZ: number;
+  sleeping?: boolean;
 }
 
 export interface SkateRailDef {
@@ -779,6 +784,8 @@ function findCityActor(
   return null;
 }
 
+const _cityWaterQuery = createEmptyWaterQuery();
+
 export function stepCityFeaturesSimulation(
   state: CityFeaturesStateSnapshot,
   dt: number,
@@ -787,11 +794,13 @@ export function stepCityFeaturesSimulation(
   nowMs: number
 ): CitySimEvents {
   const events: CitySimEvents = {};
+  const worldTimeSec = nowMs * 0.001;
 
-  // 1. Loose Shop World Items physics
+  // 1. Loose Shop World Items physics (with water buoyancy & rigid-body sleep optimization)
   for (let i = 0; i < state.shopItems.length; i++) {
     const item = state.shopItems[i];
     if (item.holderId) {
+      item.sleeping = false;
       const holder = findCityActor(actors, item.holderId);
       if (!holder || !holder.alive) {
         item.holderId = null;
@@ -800,20 +809,46 @@ export function stepCityFeaturesSimulation(
       continue;
     }
 
+    const floorY = Math.max(-2, getTerrainHeightAt(item.x, item.z)) + 0.18;
     const isAtHome =
       Math.hypot(item.x - item.homeX, item.z - item.homeZ) < 0.15 && Math.abs(item.y - item.homeY) < 0.15;
-    if (isAtHome && Math.abs(item.vx) < 0.01 && Math.abs(item.vy) < 0.01 && Math.abs(item.vz) < 0.01) {
+    const settledOnFloor =
+      item.y <= floorY + 0.01 &&
+      floorY > 0 &&
+      Math.abs(item.vx) < 0.02 &&
+      Math.abs(item.vy) < 0.02 &&
+      Math.abs(item.vz) < 0.02;
+    if ((isAtHome && Math.abs(item.vx) < 0.01 && Math.abs(item.vy) < 0.01 && Math.abs(item.vz) < 0.01) || settledOnFloor) {
+      item.vx = 0;
+      item.vy = 0;
+      item.vz = 0;
+      item.sleeping = true;
       continue;
     }
 
+    item.sleeping = false;
     item.vy -= 19.5 * dt;
     item.x += item.vx * dt;
     item.y += item.vy * dt;
     item.z += item.vz * dt;
 
-    if (item.y < 0.22) {
-      item.y = 0.22;
-      item.vy = Math.abs(item.vy) * 0.45;
+    const wq = queryWaterAt(item.x, item.y - 0.14, item.z, worldTimeSec, false, _cityWaterQuery);
+    if (wq.inWater) {
+      const subRatio = Math.min(2.0, wq.submergedDepth / 0.18);
+      item.vy += 19.5 * subRatio * dt;
+      item.vy *= Math.exp(-6.0 * dt);
+      const hDrag = Math.exp(-3.0 * dt);
+      item.vx *= hDrag;
+      item.vz *= hDrag;
+      item.vx += (wq.flowVx - item.vx) * Math.min(1, 0.8 * dt);
+      item.vz += (wq.flowVz - item.vz) * Math.min(1, 0.8 * dt);
+    }
+
+    const landY = Math.max(0.22, floorY);
+    const minY = wq.inZoneXZ ? floorY : landY;
+    if (item.y < minY) {
+      item.y = minY;
+      item.vy = Math.abs(item.vy) * (wq.inWater ? 0.2 : 0.45);
       if (item.vy < 0.6) item.vy = 0;
       item.vx *= 0.85;
       item.vz *= 0.85;
@@ -822,10 +857,11 @@ export function stepCityFeaturesSimulation(
     item.z = Math.max(-56, Math.min(56, item.z));
   }
 
-  // 2. Unmounted Skateboards coast friction
+  // 2. Unmounted Skateboards coast friction (with water drag & sleep state when stationary)
   for (let i = 0; i < state.skateboards.length; i++) {
     const board = state.skateboards[i];
     if (board.riderId) {
+      board.sleeping = false;
       const rider = findCityActor(actors, board.riderId);
       if (!rider || !rider.alive) {
         board.riderId = null;
@@ -834,14 +870,23 @@ export function stepCityFeaturesSimulation(
       }
       continue;
     }
+    const bw = queryWaterAt(board.x, board.y - 0.05, board.z, worldTimeSec, false, _cityWaterQuery);
+    if (bw.inWater) {
+      board.y = Math.max(bw.bedY + 0.06, bw.surfaceY - 0.02);
+    }
     if (Math.abs(board.vx) > 0.02 || Math.abs(board.vz) > 0.02) {
+      board.sleeping = false;
       board.x += board.vx * dt;
       board.z += board.vz * dt;
-      const damp = Math.max(0, 1 - 3.2 * dt);
+      const damp = Math.max(0, 1 - (bw.inWater ? 6.8 : 3.2) * dt);
       board.vx *= damp;
       board.vz *= damp;
       board.x = Math.max(-56, Math.min(56, board.x));
       board.z = Math.max(-56, Math.min(56, board.z));
+    } else {
+      board.vx = 0;
+      board.vz = 0;
+      board.sleeping = !bw.inWater;
     }
     board.trickPitch = 0;
     board.trickRoll = 0;
@@ -887,3 +932,18 @@ export function stepCityFeaturesSimulation(
 
   return events;
 }
+
+export function getCityFeaturesSleepStats(state: CityFeaturesStateSnapshot): { total: number; sleeping: number } {
+  let sleeping = 0;
+  for (let i = 0; i < state.shopItems.length; i++) {
+    if (state.shopItems[i].sleeping) sleeping++;
+  }
+  for (let i = 0; i < state.skateboards.length; i++) {
+    if (state.skateboards[i].sleeping) sleeping++;
+  }
+  return {
+    total: state.shopItems.length + state.skateboards.length,
+    sleeping,
+  };
+}
+

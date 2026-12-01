@@ -594,19 +594,29 @@ export function buildRapids3D(
         float whirlFoam = vZone.y * smoothstep(0.35, 0.85, sin((vUv.x - 0.5) * 18.0 + uTime * 4.5) * 0.5 + 0.5);
         float foam = clamp(edgeFoam * 0.82 + speedFoam * 0.9 + whirlFoam * 0.65, 0.0, 1.0);
 
-        vec3 deepWater = vec3(0.03, 0.36, 0.58);
+        vec3 deepWater = vec3(0.03, 0.34, 0.56);
         vec3 brightWater = vec3(0.14, 0.68, 0.88);
-        vec3 foamColor = vec3(0.92, 0.97, 1.0);
+        vec3 foamColor = vec3(0.93, 0.98, 1.0);
 
-        vec3 col = mix(deepWater, brightWater, ripple * 0.8 + vZone.x * 0.5);
-        // Fresnel-like sky glint at grazing camera distance
-        float glint = smoothstep(0.68, 0.98, ripple) * 0.22;
-        col += vec3(0.35, 0.65, 0.85) * glint;
+        // Underwater caustic filament shimmer
+        float caust = pow(clamp(ripple * 1.15, 0.0, 1.0), 3.0) * 0.18;
+        vec3 col = mix(deepWater, brightWater, ripple * 0.78 + vZone.x * 0.48) + vec3(0.18, 0.42, 0.52) * caust;
+
+        // Perturbed wave normal & directional sun specular glint + Fresnel sky sheen
+        vec3 waveN = normalize(vec3((r1 - 0.5) * 0.45, 1.0, (r2 - 0.5) * 0.45));
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        vec3 sunDir = normalize(vec3(0.45, 0.72, 0.36));
+        vec3 halfDir = normalize(sunDir + viewDir);
+        float spec = pow(max(dot(waveN, halfDir), 0.0), 42.0) * 0.65;
+        float fresnel = pow(1.0 - clamp(dot(viewDir, waveN), 0.0, 1.0), 3.0);
+
+        col = mix(col, vec3(0.75, 0.90, 1.0), fresnel * 0.35);
+        col += vec3(1.0, 0.97, 0.88) * spec;
         col = mix(col, foamColor, foam);
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-        gl_FragColor = vec4(col, 0.88);
+        gl_FragColor = vec4(col, clamp(0.84 + foam * 0.14 + fresnel * 0.08, 0.78, 0.96));
       }
     `,
   });
@@ -715,7 +725,12 @@ export function buildRapids3D(
       const curtain = new THREE.Mesh(wfCurtainGeo, waterfallMat);
       curtain.position.set(0, 3.4, 0);
       curtain.scale.x = (smp.halfWidth * 1.9) / 8.8;
-      wfGroup.add(colL, colR, beam, curtain);
+
+      const mistRing = new THREE.Mesh(whirlGeo, whirlMat);
+      mistRing.position.set(0, 0.14, 0);
+      mistRing.scale.set(0.95, 1, 0.65);
+
+      wfGroup.add(colL, colR, beam, curtain, mistRing);
       detailTarget.add(wfGroup);
     } else if (zone.kind === 'whirlpool') {
       const smp = evaluateRapidsTrack(zone.sStart + (zone.sEnd - zone.sStart) * 0.5);
@@ -835,13 +850,13 @@ export function buildRapids3D(
   raftGroup.position.set(startSample.pos.x, startSample.pos.y + 0.04, startSample.pos.z);
   mainTarget.add(raftGroup);
 
-  // 10. Pooled Splash / Foam Particles (InstancedMesh, zero per-frame allocations)
+  // 10. Pooled Splash / Foam Droplet Particles (InstancedMesh, zero per-frame allocations)
   const MAX_SPLASH = isSoftwareGl ? 36 : 64;
-  const splashGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+  const splashGeo = new THREE.IcosahedronGeometry(0.13, 0);
   const splashMat = new THREE.MeshBasicMaterial({
     color: 0xe0f2fe,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.86,
   });
   const splashInst = new THREE.InstancedMesh(splashGeo, splashMat, MAX_SPLASH);
   splashInst.frustumCulled = false;
@@ -966,9 +981,10 @@ export function buildRapids3D(
         sp.z += sp.vz * dt;
         const fade = 1 - sp.life / sp.maxLife;
         const sc = sp.scale * fade;
+        const stretchY = 1.0 + Math.min(0.85, Math.abs(sp.vy) * 0.09);
         _dummy.position.set(sp.x, sp.y, sp.z);
-        _dummy.rotation.set(sp.life * 6, sp.life * 4, 0);
-        _dummy.scale.set(sc, sc, sc);
+        _dummy.rotation.set(sp.life * 4, sp.life * 3, 0);
+        _dummy.scale.set(sc, sc * stretchY, sc);
         _dummy.updateMatrix();
         splashInst.setMatrixAt(i, _dummy.matrix);
       }
